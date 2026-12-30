@@ -18,6 +18,13 @@ import {
   nearestImage,
   shouldRefreshStreet,
   MAPILLARY_BBOX_MAX_SPAN_DEG,
+  MAPILLARY_SEARCH_RADIUS_STEPS_M,
+  MAPILLARY_TILE_HALF_SPAN_DEG,
+  tileBboxesForRadius,
+  metersRadiusToHalfSpanDeg,
+  bboxSpanDeg,
+  dedupeMapillaryImages,
+  streetApplyResultAllowed,
 } from './game.js';
 
 let failed = 0;
@@ -116,9 +123,6 @@ const [west, south, east, north] = parts;
 assert(Math.abs(west - (lonT - 0.002)) < 1e-9 && Math.abs(east - (lonT + 0.002)) < 1e-9, 'bbox 東西邊');
 assert(Math.abs(south - (latT - 0.002)) < 1e-9 && Math.abs(north - (latT + 0.002)) < 1e-9, 'bbox 南北邊');
 assert(east - west < MAPILLARY_BBOX_MAX_SPAN_DEG && north - south < MAPILLARY_BBOX_MAX_SPAN_DEG, 'bbox 邊長 < 0.01°');
-const bboxLarge = bboxFor(latT, lonT, 0.0045);
-const p2 = bboxLarge.split(',').map(Number);
-assert(p2[2] - p2[0] < MAPILLARY_BBOX_MAX_SPAN_DEG && p2[3] - p2[1] < MAPILLARY_BBOX_MAX_SPAN_DEG, '擴大 bbox 仍 < 0.01°');
 
 const mockImages = [
   { id: 'a', geometry: { coordinates: [lonT + 0.0001, latT + 0.0001] } },
@@ -135,6 +139,57 @@ const farLat = latT + 30 / 111320;
 assert(shouldRefreshStreet(latT, lonT, farLat, lonT, 25) === true, '超過 25m 應刷新');
 const nearLat = latT + 0.0001;
 assert(shouldRefreshStreet(latT, lonT, nearLat, lonT, 25) === false, '未達門檻不刷新');
+assert(shouldRefreshStreet(latT, lonT, latT, lonT, 25, true) === true, 'force 略過門檻');
+
+assert(MAPILLARY_SEARCH_RADIUS_STEPS_M.length === 4, '四段搜尋半徑');
+for (let i = 1; i < MAPILLARY_SEARCH_RADIUS_STEPS_M.length; i += 1) {
+  assert(
+    MAPILLARY_SEARCH_RADIUS_STEPS_M[i] > MAPILLARY_SEARCH_RADIUS_STEPS_M[i - 1],
+    '搜尋半徑應遞增',
+  );
+}
+assert(MAPILLARY_SEARCH_RADIUS_STEPS_M[0] === 250 && MAPILLARY_SEARCH_RADIUS_STEPS_M[3] === 2000, '半徑 250~2000m');
+
+const tokyoLat = 35.681236;
+const tokyoLon = 139.767125;
+for (const radiusM of MAPILLARY_SEARCH_RADIUS_STEPS_M) {
+  const tiles = tileBboxesForRadius(tokyoLat, tokyoLon, radiusM);
+  assert(tiles.length >= 1, `半徑 ${radiusM}m 至少一 tile`);
+  for (const bbox of tiles) {
+    const [w, s, e, n] = bbox.split(',').map(Number);
+    const span = bboxSpanDeg(w, s, e, n);
+    assert(
+      span.lonSpan <= MAPILLARY_BBOX_MAX_SPAN_DEG + 1e-9 && span.latSpan <= MAPILLARY_BBOX_MAX_SPAN_DEG + 1e-9,
+      `tile span < 0.01°（${radiusM}m）`,
+    );
+  }
+  const { dLat, dLon } = metersRadiusToHalfSpanDeg(tokyoLat, radiusM);
+  const corners = [
+    [tokyoLat + dLat, tokyoLon + dLon],
+    [tokyoLat + dLat, tokyoLon - dLon],
+    [tokyoLat - dLat, tokyoLon + dLon],
+    [tokyoLat - dLat, tokyoLon - dLon],
+  ];
+  for (const [clat, clon] of corners) {
+    const inside = tiles.some((bbox) => {
+      const [w, s, e, n] = bbox.split(',').map(Number);
+      return clon >= w && clon <= e && clat >= s && clat <= n;
+    });
+    assert(inside, `搜尋區角點應被 tile 覆蓋（${radiusM}m）`);
+  }
+}
+
+assert(2 * MAPILLARY_TILE_HALF_SPAN_DEG < MAPILLARY_BBOX_MAX_SPAN_DEG, 'tile 邊長上限');
+
+const duped = dedupeMapillaryImages([
+  { id: 'x', geometry: { coordinates: [0, 0] } },
+  { id: 'x', geometry: { coordinates: [1, 1] } },
+  { id: 'y', geometry: { coordinates: [2, 2] } },
+]);
+assert(duped.length === 2 && duped[0].id === 'x' && duped[1].id === 'y', 'dedupe by id');
+
+assert(streetApplyResultAllowed(3, 3) === true, '同序號可套用');
+assert(streetApplyResultAllowed(2, 3) === false, '舊序號應捨棄');
 
 if (failed) {
   console.error(`\n${failed} 項測試失敗`);

@@ -15,18 +15,20 @@ import {
   TAP_STEP_M,
   movementVectorFromKeys,
   stepPosition,
-  bboxFor,
   nearestImage,
   shouldRefreshStreet,
-} from './game.js?v=20261230-3';
+  MAPILLARY_SEARCH_RADIUS_STEPS_M,
+  tileBboxesForRadius,
+  dedupeMapillaryImages,
+  streetApplyResultAllowed,
+} from './game.js?v=20261230-4';
 
 const STORAGE_KEY = 'monster-satellite-v1';
 const MAPILLARY_TOKEN_KEY = 'monster-mapillary-token';
-const ASSET_V = '20261230-3';
-const VERSION_LABEL = '街景逛街版（12/30）';
+const ASSET_V = '20261230-4';
+const VERSION_LABEL = '街景刷新版（12/30）';
 const STREET_REFRESH_M = 25;
-const MAPILLARY_DELTA_SMALL = 0.002;
-const MAPILLARY_DELTA_LARGE = 0.0045;
+const MAPILLARY_FETCH_LIMIT = '100';
 const MAPILLARY_API = 'https://graph.mapillary.com/images';
 const DEFAULT_CENTER = [25.033964, 121.564468];
 
@@ -77,6 +79,9 @@ let supplyCooldownUntil = 0;
 
 let streetViewOn = false;
 let streetFetchInFlight = false;
+let streetRequestSeq = 0;
+/** @type {{ lat: number, lon: number, force: boolean, seq: number }|null} */
+let streetPending = null;
 let lastStreetQueryLat = /** @type {number|null} */ (null);
 let lastStreetQueryLng = /** @type {number|null} */ (null);
 let lastShownStreetId = /** @type {string|null} */ (null);
@@ -147,7 +152,7 @@ function formatCompassAngle(deg) {
 
 function mapillaryErrorMessage(errBody, status) {
   if (status === 401 || status === 403) {
-    return 'Token 無效或未授權：請到 Mapillary 開發者後台確認 Client Token 是否完整複製（含 MLY| 開頭），重新貼上並儲存。';
+    return 'Token 無效或未授權：請到 Mapillary 開發者後台確認 Client Token（MLY| 開頭）已勾選 READ 權限、完整複製後貼上並儲存。';
   }
   if (typeof errBody?.error?.message === 'string') {
     const msg = errBody.error.message;
@@ -161,8 +166,7 @@ function mapillaryErrorMessage(errBody, status) {
   return '無法取得街景資料，請檢查網路連線後再試。';
 }
 
-async function fetchMapillaryImagesInBbox(lat, lon, token, deltaDeg) {
-  const bbox = bboxFor(lat, lon, deltaDeg);
+async function fetchMapillaryImagesInBboxString(bbox, token) {
   const url = new URL(MAPILLARY_API);
   url.searchParams.set('access_token', token);
   url.searchParams.set(
@@ -170,7 +174,7 @@ async function fetchMapillaryImagesInBbox(lat, lon, token, deltaDeg) {
     'id,geometry,captured_at,compass_angle,thumb_1024_url,is_pano',
   );
   url.searchParams.set('bbox', bbox);
-  url.searchParams.set('limit', '20');
+  url.searchParams.set('limit', MAPILLARY_FETCH_LIMIT);
   const res = await fetch(url.toString(), { headers: { Accept: 'application/json' } });
   let body = null;
   try {
@@ -184,33 +188,71 @@ async function fetchMapillaryImagesInBbox(lat, lon, token, deltaDeg) {
   return body?.data ?? [];
 }
 
-async function refreshStreetViewAt(lat, lon) {
+/**
+ * @returns {Promise<{ images: object[], searchedRadiusM: number }>}
+ */
+async function fetchMapillaryImagesNear(lat, lon, token) {
+  let lastRadius = MAPILLARY_SEARCH_RADIUS_STEPS_M[MAPILLARY_SEARCH_RADIUS_STEPS_M.length - 1];
+  for (const radiusM of MAPILLARY_SEARCH_RADIUS_STEPS_M) {
+    lastRadius = radiusM;
+    const bboxes = tileBboxesForRadius(lat, lon, radiusM);
+    const batches = await Promise.all(bboxes.map((b) => fetchMapillaryImagesInBboxString(b, token)));
+    const images = dedupeMapillaryImages(batches.flat());
+    if (images.length) {
+      return { images, searchedRadiusM: radiusM };
+    }
+  }
+  return { images: [], searchedRadiusM: lastRadius };
+}
+
+function formatStreetSearchRadiusKm(radiusM) {
+  if (radiusM >= 1000) {
+    const km = radiusM / 1000;
+    return Number.isInteger(km) ? `約 ${km} 公里` : `約 ${km.toFixed(1)} 公里`;
+  }
+  return `約 ${radiusM} 公尺`;
+}
+
+function clearStreetViewPanel(message = '') {
+  lastShownStreetId = null;
+  $('streetImageWrap')?.classList.add('hidden');
+  $('streetMeta').innerHTML = '';
+  setStatus('streetStatus', message);
+}
+
+function requestStreetRefresh(lat, lon, { force = false } = {}) {
   if (!streetViewOn) return;
   const token = getMapillaryToken();
   if (!token) {
-    setStatus('streetStatus', '');
-    $('streetImageWrap')?.classList.add('hidden');
-    $('streetMeta').innerHTML = '';
+    clearStreetViewPanel('');
     return;
   }
-  if (streetFetchInFlight) return;
+  streetRequestSeq += 1;
+  streetPending = { lat, lon, force: Boolean(force), seq: streetRequestSeq };
+  drainStreetRefreshQueue();
+}
+
+async function drainStreetRefreshQueue() {
+  if (streetFetchInFlight || !streetPending) return;
+  const job = streetPending;
+  streetPending = null;
+  const fetchSeq = job.seq;
   streetFetchInFlight = true;
-  setStatus('streetStatus', '尋找附近街景…');
+  clearStreetViewPanel(`尋找附近街景…（${job.lat.toFixed(4)}°, ${job.lon.toFixed(4)}°）`);
   try {
-    let images = await fetchMapillaryImagesInBbox(lat, lon, token, MAPILLARY_DELTA_SMALL);
-    if (!images.length) {
-      images = await fetchMapillaryImagesInBbox(lat, lon, token, MAPILLARY_DELTA_LARGE);
+    const token = getMapillaryToken();
+    if (!token) {
+      clearStreetViewPanel('');
+      return;
     }
-    lastStreetQueryLat = lat;
-    lastStreetQueryLng = lon;
-    const nearest = nearestImage(images, lat, lon);
+    const { images, searchedRadiusM } = await fetchMapillaryImagesNear(job.lat, job.lon, token);
+    if (!streetApplyResultAllowed(fetchSeq, streetRequestSeq)) return;
+    lastStreetQueryLat = job.lat;
+    lastStreetQueryLng = job.lon;
+    const nearest = nearestImage(images, job.lat, job.lon);
     if (!nearest) {
-      lastShownStreetId = null;
-      $('streetImageWrap')?.classList.add('hidden');
-      $('streetMeta').innerHTML = '';
-      setStatus(
-        'streetStatus',
-        '這附近沒有 Mapillary 街景照片（台灣鄉下覆蓋較少），換個地點或飛到市區試試。',
+      clearStreetViewPanel(
+        `這附近${formatStreetSearchRadiusKm(searchedRadiusM)}內沒有 Mapillary 街景照片（各城市覆蓋不同），換個地點或走近大馬路試試。`,
       );
       return;
     }
@@ -238,14 +280,19 @@ async function refreshStreetViewAt(lat, lon) {
     }
     setStatus('streetStatus', '');
   } catch (e) {
-    lastShownStreetId = null;
-    $('streetImageWrap')?.classList.add('hidden');
-    $('streetMeta').innerHTML = '';
+    if (!streetApplyResultAllowed(fetchSeq, streetRequestSeq)) return;
+    clearStreetViewPanel('');
     const msg = e instanceof Error ? e.message : '無法取得街景，請稍後再試。';
     setStatus('streetStatus', msg);
   } finally {
     streetFetchInFlight = false;
+    if (streetPending) drainStreetRefreshQueue();
   }
+}
+
+/** @param {number} lat @param {number} lon @param {{ force?: boolean }} [options] */
+function refreshStreetViewAt(lat, lon, options = {}) {
+  requestStreetRefresh(lat, lon, options);
 }
 
 function clearStreetStopTimer() {
@@ -263,7 +310,7 @@ function scheduleStreetStopRefresh() {
     if (!streetViewOn) return;
     if (keysDown.size > 0) return;
     if (gpsMode && isWalking) return;
-    refreshStreetViewAt(playerLat, playerLng);
+    requestStreetRefresh(playerLat, playerLng);
   }, 1000);
 }
 
@@ -276,7 +323,7 @@ function onPlayerPositionChangedForStreet() {
     lastPlayerPosForStreet = { lat: playerLat, lng: playerLng };
     clearStreetStopTimer();
     if (shouldRefreshStreet(lastStreetQueryLat, lastStreetQueryLng, playerLat, playerLng, STREET_REFRESH_M)) {
-      refreshStreetViewAt(playerLat, playerLng);
+      requestStreetRefresh(playerLat, playerLng);
     } else {
       scheduleStreetStopRefresh();
     }
@@ -307,14 +354,14 @@ function setStreetViewEnabled(on) {
     lastStreetQueryLng = null;
     lastShownStreetId = null;
     streetFetchInFlight = false;
-    setStatus('streetStatus', '');
-    $('streetImageWrap')?.classList.add('hidden');
-    $('streetMeta').innerHTML = '';
+    streetPending = null;
+    streetRequestSeq += 1;
+    clearStreetViewPanel('');
   } else {
     syncMapillaryTokenUi();
     lastPlayerPosForStreet = { lat: playerLat, lng: playerLng };
     setTimeout(() => map?.invalidateSize(), 150);
-    refreshStreetViewAt(playerLat, playerLng);
+    requestStreetRefresh(playerLat, playerLng, { force: true });
   }
 }
 
@@ -909,6 +956,10 @@ function animateFlyTo(targetLat, targetLng) {
   const dist = haversineMeters(startLat, startLng, targetLat, targetLng);
   const totalMs = flyDurationSec(dist) * 1000;
   const fx = $('flyFx');
+  if (streetViewOn) {
+    streetRequestSeq += 1;
+    clearStreetViewPanel('飛行中…落地後更新街景');
+  }
   fx.classList.remove('hidden', 'phase-crouch', 'phase-fly', 'phase-land');
   fx.classList.add('phase-crouch');
 
@@ -961,7 +1012,9 @@ function animateFlyTo(targetLat, targetLng) {
       fx.classList.add('hidden');
       respawnNearby(true);
       setStatus('flyStatus', '已降落！附近怪獸已重新出現。');
-      onPlayerPositionChangedForStreet();
+      lastPlayerPosForStreet = { lat: playerLat, lng: playerLng };
+      if (streetViewOn) requestStreetRefresh(playerLat, playerLng, { force: true });
+      else onPlayerPositionChangedForStreet();
       scheduleStreetStopRefresh();
       resolve();
     }
@@ -1031,14 +1084,14 @@ function bindUi() {
   $('btnSaveMapillaryToken')?.addEventListener('click', () => {
     saveMapillaryToken($('mapillaryToken')?.value || '');
     syncMapillaryTokenUi();
-    if (streetViewOn) refreshStreetViewAt(playerLat, playerLng);
+    if (streetViewOn) requestStreetRefresh(playerLat, playerLng, { force: true });
   });
   $('btnClearMapillaryToken')?.addEventListener('click', () => {
     saveMapillaryToken('');
     const input = $('mapillaryToken');
     if (input) input.value = '';
     syncMapillaryTokenUi();
-    if (streetViewOn) refreshStreetViewAt(playerLat, playerLng);
+    if (streetViewOn) requestStreetRefresh(playerLat, playerLng, { force: true });
   });
 
   $('btnFlyOpen')?.addEventListener('click', () => {

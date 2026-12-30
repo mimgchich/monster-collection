@@ -331,6 +331,83 @@ export function bboxFor(lat, lon, deltaDeg) {
   return `${west},${south},${east},${north}`;
 }
 
+/** 單一 tile 半寬（度）；整體邊長 2×此值，須 < MAPILLARY_BBOX_MAX_SPAN_DEG */
+export const MAPILLARY_TILE_HALF_SPAN_DEG = MAPILLARY_BBOX_MAX_SPAN_DEG / 2 - 1e-7;
+
+/** 街景搜尋由近到遠的半徑（公尺） */
+export const MAPILLARY_SEARCH_RADIUS_STEPS_M = [250, 500, 1000, 2000];
+
+/**
+ * 將公尺半徑換算為以該緯度為準的南北、東西半寬（度）
+ * @param {number} lat
+ * @param {number} radiusM
+ */
+export function metersRadiusToHalfSpanDeg(lat, radiusM) {
+  const dLat = radiusM / METERS_PER_DEG_LAT;
+  const cosLat = Math.cos((lat * Math.PI) / 180);
+  const dLon = radiusM / (METERS_PER_DEG_LAT * cosLat);
+  return { dLat, dLon };
+}
+
+/**
+ * 以 grid 切出多個 bbox 字串，覆蓋中心點半徑內正方形；每 tile 邊長 < 0.01°
+ * @param {number} lat
+ * @param {number} lon
+ * @param {number} radiusM
+ * @returns {string[]}
+ */
+export function tileBboxesForRadius(lat, lon, radiusM) {
+  const { dLat, dLon } = metersRadiusToHalfSpanDeg(lat, radiusM);
+  const south = lat - dLat;
+  const north = lat + dLat;
+  const west = lon - dLon;
+  const east = lon + dLon;
+  const step = MAPILLARY_TILE_HALF_SPAN_DEG * 2;
+  const bboxes = [];
+  for (let y = south; y < north - 1e-15; y += step) {
+    const tileNorth = Math.min(north, y + step);
+    for (let x = west; x < east - 1e-15; x += step) {
+      const tileEast = Math.min(east, x + step);
+      bboxes.push(`${x},${y},${tileEast},${tileNorth}`);
+    }
+  }
+  return bboxes;
+}
+
+/**
+ * @param {number} west
+ * @param {number} south
+ * @param {number} east
+ * @param {number} north
+ */
+export function bboxSpanDeg(west, south, east, north) {
+  return { lonSpan: east - west, latSpan: north - south };
+}
+
+/**
+ * @param {MapillaryImageLike[]} images
+ * @returns {MapillaryImageLike[]}
+ */
+export function dedupeMapillaryImages(images) {
+  const seen = new Set();
+  const out = [];
+  for (const img of images) {
+    if (!img?.id || seen.has(img.id)) continue;
+    seen.add(img.id);
+    out.push(img);
+  }
+  return out;
+}
+
+/**
+ * 街景 API 回應是否仍對應最新請求序（較新請求已到則捨棄舊結果）
+ * @param {number} fetchSeq 本次 fetch 開始時的序號
+ * @param {number} latestSeq 目前最新序號
+ */
+export function streetApplyResultAllowed(fetchSeq, latestSeq) {
+  return fetchSeq === latestSeq;
+}
+
 /**
  * @typedef {Object} MapillaryImageLike
  * @property {string} id
@@ -370,7 +447,8 @@ export function nearestImage(images, lat, lon) {
  * @param {number} lon
  * @param {number} [minMeters=25]
  */
-export function shouldRefreshStreet(lastLat, lastLon, lat, lon, minMeters = 25) {
+export function shouldRefreshStreet(lastLat, lastLon, lat, lon, minMeters = 25, force = false) {
+  if (force) return true;
   if (lastLat == null || lastLon == null) return true;
   return haversineMeters(lastLat, lastLon, lat, lon) >= minMeters;
 }
