@@ -1,0 +1,272 @@
+/**
+ * 怪獸收集・衛星街道版 — 純遊戲邏輯（可 Node import）
+ */
+
+/** @typedef {'普通'|'稀有'|'史詩'|'傳說'} Rarity */
+
+/**
+ * @typedef {Object} MonsterEvolution
+ * @property {string} name
+ * @property {string} emoji
+ * @property {string} [aura] - CSS class hint: 'aura' | 'crown'
+ */
+
+/**
+ * @typedef {Object} MonsterDef
+ * @property {string} id
+ * @property {string} name
+ * @property {string} emoji
+ * @property {Rarity} rarity
+ * @property {string} description
+ * @property {MonsterEvolution} stage1
+ * @property {MonsterEvolution} stage2
+ */
+
+/** @type {MonsterDef[]} */
+export const MONSTERS = [
+  {
+    id: 'yaya',
+    name: '芽芽獸',
+    emoji: '🌱',
+    rarity: '普通',
+    description: '剛從路邊小草間探出頭的小怪獸，最愛曬太陽。',
+    stage1: { name: '青葉獸', emoji: '🍃' },
+    stage2: { name: '森之守護獸', emoji: '🌳', aura: 'aura' },
+  },
+  {
+    id: 'songguo',
+    name: '松果熊',
+    emoji: '🌰',
+    rarity: '普通',
+    description: '背著松果到處滾，冬天會囤滿整窩坚果香。',
+    stage1: { name: '橡實熊', emoji: '🐻' },
+    stage2: { name: '森林掌星熊', emoji: '🐻‍❄️', aura: 'crown' },
+  },
+  {
+    id: 'paopao',
+    name: '泡泡螺',
+    emoji: '🫧',
+    rarity: '普通',
+    description: '吹出彩色泡泡護身，下雨天特別活躍。',
+    stage1: { name: '漩渦螺', emoji: '🐚' },
+    stage2: { name: '海霧歌螺', emoji: '🌀', aura: 'aura' },
+  },
+  {
+    id: 'huohua',
+    name: '火花鼠',
+    emoji: '🔥',
+    rarity: '稀有',
+    description: '尾巴像一根小火把，在夜間街道閃閃發光。',
+    stage1: { name: '焰尾鼠', emoji: '🐭' },
+    stage2: { name: '燼心炎神鼠', emoji: '🐀', aura: 'crown' },
+  },
+  {
+    id: 'yunduo',
+    name: '雲朵羊',
+    emoji: '☁️',
+    rarity: '普通',
+    description: '羊毛像棉花糖，風大時會飄高一點走路。',
+    stage1: { name: '綿雲羊', emoji: '🐑' },
+    stage2: { name: '天穹牧雲獸', emoji: '🌤️', aura: 'aura' },
+  },
+  {
+    id: 'jingshi',
+    name: '晶石龜',
+    emoji: '💎',
+    rarity: '稀有',
+    description: '背甲鑲著路燈反射的小晶體，移動慢但很穩。',
+    stage1: { name: '稜光龜', emoji: '🐢' },
+    stage2: { name: '地脈晶龜王', emoji: '🪨', aura: 'crown' },
+  },
+  {
+    id: 'shandian',
+    name: '閃電喵',
+    emoji: '⚡',
+    rarity: '史詩',
+    description: '腳底帶靜電，奔跑時會聽見細小的劈啪聲。',
+    stage1: { name: '雷痕喵', emoji: '🐱' },
+    stage2: { name: '霆域貓神', emoji: '🐈‍⬛', aura: 'crown' },
+  },
+  {
+    id: 'wuying',
+    name: '霧影狐',
+    emoji: '🌫️',
+    rarity: '稀有',
+    description: '清晨薄霧中忽隱忽現，尾巴像一縷流動的煙。',
+    stage1: { name: '幽步狐', emoji: '🦊' },
+    stage2: { name: '迷途霧王狐', emoji: '👻', aura: 'aura' },
+  },
+  {
+    id: 'chaoxi',
+    name: '潮汐蟹',
+    emoji: '🦀',
+    rarity: '普通',
+    description: '喜歡在有水窪的路邊橫行，鉗子會隨月亮變色。',
+    stage1: { name: '湧浪蟹', emoji: '🌊' },
+    stage2: { name: '港灣巨潮蟹', emoji: '🏖️', aura: 'aura' },
+  },
+  {
+    id: 'xingchen',
+    name: '星屑蝶',
+    emoji: '✨',
+    rarity: '史詩',
+    description: '翅膀撒下細碎亮光，據說會帶來好運相遇。',
+    stage1: { name: '彗星蝶', emoji: '🦋' },
+    stage2: { name: '銀河幻翼蝶', emoji: '💫', aura: 'crown' },
+  },
+  {
+    id: 'rongyan',
+    name: '熔岩幼龍',
+    emoji: '🌋',
+    rarity: '傳說',
+    description: '極其罕見，出現在暖氣井或地熱區附近。',
+    stage1: { name: '流火龍', emoji: '🐉' },
+    stage2: { name: '煌界主宰龍', emoji: '🔥', aura: 'crown' },
+  },
+  {
+    id: 'fengling',
+    name: '風鈴鳥',
+    emoji: '🔔',
+    rarity: '普通',
+    description: '飛行時鈴聲清脆，能指引旅人找到隱藏的怪獸。',
+    stage1: { name: '清風鈴鶯', emoji: '🐦' },
+    stage2: { name: '四方的風詠鳥', emoji: '🕊️', aura: 'aura' },
+  },
+];
+
+/** @type {Record<Rarity, [number, number]>} 抓到 stage1 / stage2 所需累計隻數 */
+export const evolutionThresholds = {
+  普通: [3, 8],
+  稀有: [3, 6],
+  史詩: [2, 5],
+  傳說: [2, 4],
+};
+
+/**
+ * @param {MonsterDef} monster
+ * @param {number} totalCaught 該物種累計捕捉隻數
+ * @returns {0|1|2} 0=初始型 1=進化型 2=最終型
+ */
+export function evolutionStage(monster, totalCaught) {
+  const [t1, t2] = evolutionThresholds[monster.rarity];
+  if (totalCaught >= t2) return 2;
+  if (totalCaught >= t1) return 1;
+  return 0;
+}
+
+/**
+ * @param {MonsterDef} monster
+ * @param {number} stage
+ * @returns {{ name: string, emoji: string, aura?: string }}
+ */
+export function displayForStage(monster, stage) {
+  if (stage >= 2) return { name: monster.stage2.name, emoji: monster.stage2.emoji, aura: monster.stage2.aura };
+  if (stage >= 1) return { name: monster.stage1.name, emoji: monster.stage1.emoji };
+  return { name: monster.name, emoji: monster.emoji };
+}
+
+const EARTH_RADIUS_M = 6371000;
+
+/**
+ * @param {number} lat1
+ * @param {number} lon1
+ * @param {number} lat2
+ * @param {number} lon2
+ * @returns {number} 公尺
+ */
+export function haversineMeters(lat1, lon1, lat2, lon2) {
+  const toRad = (d) => (d * Math.PI) / 180;
+  const dLat = toRad(lat2 - lat1);
+  const dLon = toRad(lon2 - lon1);
+  const a =
+    Math.sin(dLat / 2) ** 2 +
+    Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLon / 2) ** 2;
+  const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+  return EARTH_RADIUS_M * c;
+}
+
+/**
+ * @param {number} lat1
+ * @param {number} lon1
+ * @param {number} lat2
+ * @param {number} lon2
+ * @returns {string} 八方位中文
+ */
+export function bearingLabel(lat1, lon1, lat2, lon2) {
+  const toRad = (d) => (d * Math.PI) / 180;
+  const toDeg = (r) => (r * 180) / Math.PI;
+  const dLon = toRad(lon2 - lon1);
+  const y = Math.sin(dLon) * Math.cos(toRad(lat2));
+  const x =
+    Math.cos(toRad(lat1)) * Math.sin(toRad(lat2)) -
+    Math.sin(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.cos(dLon);
+  let brng = (toDeg(Math.atan2(y, x)) + 360) % 360;
+  const sectors = ['北', '東北', '東', '東南', '南', '西南', '西', '西北'];
+  const idx = Math.round(brng / 45) % 8;
+  return sectors[idx];
+}
+
+/**
+ * @param {Rarity} rarity
+ * @param {'普通球'|'高級球'} ball
+ * @param {number} timingQuality 0~1，越接近 1 時機越好
+ * @returns {number} 0~1 成功率
+ */
+export function catchChance(rarity, ball, timingQuality) {
+  const q = Math.max(0, Math.min(1, timingQuality));
+  const baseByRarity = { 普通: 0.55, 稀有: 0.38, 史詩: 0.26, 傳說: 0.16 };
+  const ballMul = ball === '高級球' ? 1.35 : 1;
+  const timingMul = 0.35 + 0.65 * q;
+  const chance = baseByRarity[rarity] * ballMul * timingMul;
+  return Math.max(0.05, Math.min(0.95, chance));
+}
+
+/** 捕捉範圍半徑（公尺） */
+export const CATCH_RADIUS_M = 60;
+
+/** 附近生成怪獸數量 */
+export const SPAWN_COUNT = 7;
+
+/** 生成距離範圍（公尺） */
+export const SPAWN_MIN_M = 25;
+export const SPAWN_MAX_M = 180;
+
+/**
+ * 簡易可重現 RNG（mulberry32）
+ * @param {number} seed
+ */
+export function createRng(seed) {
+  let t = seed >>> 0;
+  return function rng() {
+    t += 0x6d2b79f5;
+    let r = Math.imul(t ^ (t >>> 15), 1 | t);
+    r ^= r + Math.imul(r ^ (r >>> 7), 61 | r);
+    return ((r ^ (r >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+/**
+ * 在玩家周圍生成偏移（緯度經度）
+ * @param {number} count
+ * @param {() => number} rng 0~1
+ * @param {number} [centerLat]
+ * @returns {{ dLat: number, dLon: number, distM: number }[]}
+ */
+export function spawnOffsets(count, rng, centerLat = 25.04) {
+  const cosLat = Math.cos((centerLat * Math.PI) / 180);
+  const out = [];
+  for (let i = 0; i < count; i += 1) {
+    const angle = rng() * Math.PI * 2;
+    const distM = SPAWN_MIN_M + rng() * (SPAWN_MAX_M - SPAWN_MIN_M);
+    const dNorth = distM * Math.cos(angle);
+    const dEast = distM * Math.sin(angle);
+    const dLat = dNorth / 111320;
+    const dLon = dEast / (111320 * cosLat);
+    out.push({ dLat, dLon, distM });
+  }
+  return out;
+}
+
+export function getMonsterById(id) {
+  return MONSTERS.find((m) => m.id === id) ?? null;
+}

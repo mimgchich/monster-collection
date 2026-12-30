@@ -1,0 +1,805 @@
+import {
+  MONSTERS,
+  evolutionStage,
+  evolutionThresholds,
+  displayForStage,
+  haversineMeters,
+  bearingLabel,
+  catchChance,
+  spawnOffsets,
+  createRng,
+  CATCH_RADIUS_M,
+  SPAWN_COUNT,
+  getMonsterById,
+} from './game.js';
+
+const STORAGE_KEY = 'monster-satellite-v1';
+const ASSET_V = '20261230-1';
+const VERSION_LABEL = '衛星正式版（12/30）';
+const WALK_SPEED_MPS = 2.8;
+const DEFAULT_CENTER = [25.033964, 121.564468];
+
+const ESRI_IMG =
+  'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}';
+const ESRI_LABELS =
+  'https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}';
+
+/** @type {L.Map|null} */
+let map = null;
+let baseSatellite = null;
+let labelLayer = null;
+let osmLayer = null;
+let mapMode = 'satellite';
+
+let playerLat = DEFAULT_CENTER[0];
+let playerLng = DEFAULT_CENTER[1];
+let displayLat = playerLat;
+let displayLng = playerLng;
+let facingLeft = false;
+let isWalking = false;
+let gpsMode = false;
+let gpsWatchId = null;
+
+/** @type {Set<string>} */
+const keysDown = new Set();
+let lastFrame = 0;
+let animId = 0;
+
+let playerMarker = null;
+let radiusCircle = null;
+/** @type {L.LayerGroup|null} */
+let monsterLayer = null;
+
+/** @type {{ instanceId: string, monsterId: string, lat: number, lng: number }[]} */
+let nearbySpawns = [];
+let spawnSeed = 0;
+
+/** @type {typeof nearbySpawns[0]|null} */
+let activeCatch = null;
+let selectedBall = '普通球';
+let ringAnimStart = 0;
+let ringPeriodSec = 2.2;
+let supplyCooldownUntil = 0;
+
+const defaultSave = () => ({
+  balls: { normal: 30, great: 10 },
+  caught: /** @type {Record<string, number>} */ ({}),
+  discovered: /** @type {Record<string, boolean>} */ ({}),
+});
+
+function loadSave() {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (!raw) return defaultSave();
+    const data = JSON.parse(raw);
+    return { ...defaultSave(), ...data, balls: { ...defaultSave().balls, ...data.balls } };
+  } catch {
+    return defaultSave();
+  }
+}
+
+function saveGame() {
+  localStorage.setItem(STORAGE_KEY, JSON.stringify(gameState));
+}
+
+let gameState = loadSave();
+
+function $(id) {
+  return document.getElementById(id);
+}
+
+function setStatus(el, msg) {
+  if (typeof el === 'string') el = $(el);
+  if (el) el.textContent = msg || '';
+}
+
+function navTo(view) {
+  document.querySelectorAll('.view').forEach((v) => {
+    v.classList.remove('view-active');
+    v.classList.add('hidden');
+  });
+  const mapView = $('viewMap');
+  const dexView = $('viewDex');
+  const dexDetail = $('viewDexDetail');
+  const catchView = $('viewCatch');
+  document.querySelectorAll('.nav-btn').forEach((b) => b.classList.remove('nav-active'));
+
+  if (view === 'map') {
+    mapView.classList.add('view-active');
+    mapView.classList.remove('hidden');
+    document.querySelector('.nav-btn[data-nav="map"]')?.classList.add('nav-active');
+    setTimeout(() => map?.invalidateSize(), 120);
+  } else if (view === 'dex') {
+    dexView.classList.add('view-active');
+    dexView.classList.remove('hidden');
+    document.querySelector('.nav-btn[data-nav="dex"]')?.classList.add('nav-active');
+    renderDex();
+  } else if (view === 'dexDetail') {
+    dexDetail.classList.add('view-active');
+    dexDetail.classList.remove('hidden');
+    document.querySelector('.nav-btn[data-nav="dex"]')?.classList.add('nav-active');
+  } else if (view === 'catch') {
+    catchView.classList.add('view-active');
+    catchView.classList.remove('hidden');
+  }
+}
+
+function playerIconHtml() {
+  const cls = ['avatar-wrap', isWalking ? 'walking' : 'idle', facingLeft ? 'facing-left' : 'facing-right'].join(' ');
+  return `<div class="${cls}"><div class="avatar"><div class="head"></div><div class="torso"></div><div class="arm arm-l"></div><div class="arm arm-r"></div><div class="leg leg-l"></div><div class="leg leg-r"></div></div></div>`;
+}
+
+function updatePlayerMarker() {
+  if (!playerMarker) return;
+  playerMarker.setLatLng([displayLat, displayLng]);
+  playerMarker.setIcon(
+    L.divIcon({
+      className: 'avatar-marker',
+      html: playerIconHtml(),
+      iconSize: [48, 64],
+      iconAnchor: [24, 56],
+    }),
+  );
+  radiusCircle?.setLatLng([displayLat, displayLng]);
+}
+
+function metersToDelta(lat, metersNorth, metersEast) {
+  const cosLat = Math.cos((lat * Math.PI) / 180);
+  return {
+    dLat: metersNorth / 111320,
+    dLng: metersEast / (111320 * cosLat),
+  };
+}
+
+function hashSeed(lat, lng) {
+  const gLat = Math.floor(lat * 200);
+  const gLng = Math.floor(lng * 200);
+  return (gLat * 73856093) ^ (gLng * 19349663);
+}
+
+function respawnNearby(forceNewSeed = false) {
+  if (forceNewSeed) spawnSeed = hashSeed(playerLat, playerLng) ^ Date.now();
+  const rng = createRng(spawnSeed >>> 0);
+  for (let i = 0; i < 20; i += 1) rng();
+  const offsets = spawnOffsets(SPAWN_COUNT, rng, playerLat);
+  nearbySpawns = offsets.map((o, idx) => {
+    const pick = MONSTERS[Math.floor(rng() * MONSTERS.length)];
+    return {
+      instanceId: `${spawnSeed}-${idx}`,
+      monsterId: pick.id,
+      lat: playerLat + o.dLat,
+      lng: playerLng + o.dLon,
+    };
+  });
+  renderMonsterMarkers();
+  renderNearbyList();
+}
+
+function renderMonsterMarkers() {
+  if (!monsterLayer) return;
+  monsterLayer.clearLayers();
+  nearbySpawns.forEach((s) => {
+    const m = getMonsterById(s.monsterId);
+    if (!m) return;
+    const icon = L.divIcon({
+      className: 'monster-pin',
+      html: m.emoji,
+      iconSize: [32, 32],
+      iconAnchor: [16, 16],
+    });
+    const marker = L.marker([s.lat, s.lng], { icon });
+    marker.on('click', () => tryOpenCatch(s));
+    monsterLayer.addLayer(marker);
+  });
+}
+
+function spawnDistanceStatus(s) {
+  const d = haversineMeters(playerLat, playerLng, s.lat, s.lng);
+  const dir = bearingLabel(playerLat, playerLng, s.lat, s.lng);
+  return { d, dir };
+}
+
+function renderNearbyList() {
+  const list = $('nearbyList');
+  if (!list) return;
+  list.innerHTML = '';
+  nearbySpawns.forEach((s) => {
+    const mon = getMonsterById(s.monsterId);
+    if (!mon) return;
+    const { d, dir } = spawnDistanceStatus(s);
+    const li = document.createElement('li');
+    li.innerHTML = `<span>${mon.emoji} ${mon.name} · ${Math.round(d)} 公尺 · ${dir}</span>`;
+    const btn = document.createElement('button');
+    btn.className = 'btn';
+    btn.type = 'button';
+    btn.textContent = '捕捉';
+    btn.addEventListener('click', () => tryOpenCatch(s));
+    li.appendChild(btn);
+    list.appendChild(li);
+  });
+  setStatus('nearbyStatus', nearbySpawns.length ? `共 ${nearbySpawns.length} 隻在附近` : '');
+}
+
+function tryOpenCatch(spawn) {
+  const mon = getMonsterById(spawn.monsterId);
+  if (!mon) return;
+  const d = haversineMeters(playerLat, playerLng, spawn.lat, spawn.lng);
+  if (d > CATCH_RADIUS_M) {
+    const lack = Math.ceil(d - CATCH_RADIUS_M);
+    setStatus('nearbyStatus', `太遠了！還差約 ${lack} 公尺才能捕捉。`);
+    return;
+  }
+  activeCatch = spawn;
+  openCatchUi(mon, d);
+  navTo('catch');
+}
+
+function openCatchUi(mon, d) {
+  $('catchEmoji').textContent = mon.emoji;
+  $('catchName').textContent = mon.name;
+  $('catchRarity').textContent = `稀有度：${mon.rarity}`;
+  $('catchDistHint').textContent = d <= CATCH_RADIUS_M ? `距離約 ${Math.round(d)} 公尺，可以開戰！` : '';
+  updateBallCounts();
+  setStatus('catchStatus', '');
+  const periodByRarity = { 普通: 2.4, 稀有: 2.0, 史詩: 1.65, 傳說: 1.35 };
+  ringPeriodSec = periodByRarity[mon.rarity] || 2.2;
+  ringAnimStart = performance.now();
+  const ring = $('timingRing');
+  ring?.style.setProperty('animation', 'none');
+  void ring?.offsetWidth;
+  ring?.style.setProperty('animation', `ring-shrink ${ringPeriodSec}s ease-in-out infinite`);
+}
+
+function updateBallCounts() {
+  $('countNormal').textContent = `×${gameState.balls.normal}`;
+  $('countGreat').textContent = `×${gameState.balls.great}`;
+}
+
+function timingQualityNow() {
+  const t = (performance.now() - ringAnimStart) / 1000;
+  const phase = t % ringPeriodSec;
+  const targetCenter = ringPeriodSec * 0.45;
+  const diff = Math.abs(phase - targetCenter);
+  return Math.max(0, 1 - diff / (ringPeriodSec * 0.25));
+}
+
+function doThrow() {
+  if (!activeCatch) return;
+  const mon = getMonsterById(activeCatch.monsterId);
+  if (!mon) return;
+  const ballKey = selectedBall === '高級球' ? 'great' : 'normal';
+  if (gameState.balls[ballKey] <= 0) {
+    setStatus('catchStatus', '這種球用完了，請按「補給」或改用另一種球。');
+    return;
+  }
+  gameState.balls[ballKey] -= 1;
+  updateBallCounts();
+  saveGame();
+
+  const q = timingQualityNow();
+  const chance = catchChance(mon.rarity, selectedBall, q);
+  const success = Math.random() < chance;
+  if (!success) {
+    setStatus('catchStatus', `沒丟中…（時機 ${Math.round(q * 100)}%，成功率約 ${Math.round(chance * 100)}%）再試一次！`);
+    return;
+  }
+
+  const prev = gameState.caught[mon.id] || 0;
+  const prevStage = evolutionStage(mon, prev);
+  gameState.caught[mon.id] = prev + 1;
+  gameState.discovered[mon.id] = true;
+  const newStage = evolutionStage(mon, gameState.caught[mon.id]);
+  saveGame();
+
+  nearbySpawns = nearbySpawns.filter((s) => s.instanceId !== activeCatch.instanceId);
+  renderMonsterMarkers();
+  renderNearbyList();
+
+  if (newStage > prevStage) {
+    const toast = $('toastEvolve');
+    const disp = displayForStage(mon, newStage);
+    toast.textContent = `進化了！${disp.emoji} ${disp.name}`;
+    toast.classList.remove('hidden');
+    setTimeout(() => toast.classList.add('hidden'), 2800);
+  }
+
+  setStatus('catchStatus', `捕捉成功！${mon.emoji} ${mon.name} 加入了你的圖鑑。`);
+  activeCatch = null;
+  setTimeout(() => navTo('map'), 900);
+}
+
+function doSupply() {
+  const now = Date.now();
+  if (now < supplyCooldownUntil) {
+    const sec = Math.ceil((supplyCooldownUntil - now) / 1000);
+    setStatus('catchStatus', `補給冷卻中，還需 ${sec} 秒。`);
+    return;
+  }
+  gameState.balls.normal += 12;
+  gameState.balls.great += 4;
+  supplyCooldownUntil = now + 45000;
+  saveGame();
+  updateBallCounts();
+  setStatus('catchStatus', '補給完成：普通球 +12、高級球 +4（45 秒後可再補）。');
+}
+
+function renderDex() {
+  const grid = $('dexGrid');
+  if (!grid) return;
+  grid.innerHTML = '';
+  MONSTERS.forEach((m) => {
+    const count = gameState.caught[m.id] || 0;
+    const discovered = gameState.discovered[m.id] || count > 0;
+    const stage = evolutionStage(m, count);
+    const disp = displayForStage(m, stage);
+    const [t1, t2] = evolutionThresholds[m.rarity];
+    const next = stage === 0 ? t1 : stage === 1 ? t2 : t2;
+    const prog = stage >= 2 ? 1 : count / next;
+
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'dex-card' + (discovered ? '' : ' silhouette');
+    btn.innerHTML = `
+      <span class="dex-emoji">${discovered ? disp.emoji : m.emoji}</span>
+      <span class="dex-name">${discovered ? disp.name : '???'}</span>
+      <span class="dex-count">已抓 ${count} 隻</span>
+      <div class="evo-bar"><span style="width:${Math.round(prog * 100)}%"></span></div>
+    `;
+    btn.addEventListener('click', () => openDexDetail(m.id));
+    grid.appendChild(btn);
+  });
+}
+
+function openDexDetail(monsterId) {
+  const m = getMonsterById(monsterId);
+  if (!m) return;
+  const count = gameState.caught[m.id] || 0;
+  const stage = evolutionStage(m, count);
+  const disp = displayForStage(m, stage);
+  const box = $('dexDetail');
+  const nodes = [
+    { label: m.name, emoji: m.emoji, ok: count > 0 || gameState.discovered[m.id] },
+    { label: m.stage1.name, emoji: m.stage1.emoji, ok: stage >= 1 },
+    {
+      label: m.stage2.name,
+      emoji: m.stage2.emoji,
+      ok: stage >= 2,
+      aura: m.stage2.aura,
+    },
+  ];
+  const [t1, t2] = evolutionThresholds[m.rarity];
+  box.innerHTML = `
+    <div class="dex-detail-emoji">${count > 0 ? disp.emoji : m.emoji}</div>
+    <h2>${count > 0 ? disp.name : m.name}</h2>
+    <p>${m.description}</p>
+    <p>稀有度：${m.rarity} · 已抓 ${count} 隻</p>
+    <p>進化門檻：${t1} 隻 → ${m.stage1.name}，${t2} 隻 → ${m.stage2.name}</p>
+    <div class="evo-chain">
+      ${nodes
+        .map(
+          (n) => `<div class="evo-node ${n.ok ? '' : 'locked'}"><span class="${n.aura || ''}">${n.emoji}</span><br>${n.ok ? n.label : '？'}</div>`,
+        )
+        .join('<span>→</span>')}
+    </div>
+  `;
+  navTo('dexDetail');
+}
+
+function initMap() {
+  map = L.map('map', { zoomControl: true, maxZoom: 19 }).setView(DEFAULT_CENTER, 17);
+
+  baseSatellite = L.tileLayer(ESRI_IMG, {
+    maxZoom: 19,
+    attribution:
+      'Tiles &copy; Esri — World Imagery（非商業使用請保留來源標示）',
+  });
+
+  labelLayer = L.tileLayer(ESRI_LABELS, {
+    maxZoom: 19,
+    pane: 'overlayPane',
+    attribution: 'Labels &copy; Esri',
+  });
+
+  osmLayer = L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+    maxZoom: 19,
+    attribution: '&copy; OpenStreetMap',
+  });
+
+  baseSatellite.addTo(map);
+  labelLayer.addTo(map);
+
+  radiusCircle = L.circle([displayLat, displayLng], {
+    radius: CATCH_RADIUS_M,
+    color: '#f8fafc',
+    weight: 2,
+    opacity: 0.85,
+    dashArray: '8 10',
+    fill: false,
+  }).addTo(map);
+
+  playerMarker = L.marker([displayLat, displayLng], {
+    icon: L.divIcon({
+      className: 'avatar-marker',
+      html: playerIconHtml(),
+      iconSize: [48, 64],
+      iconAnchor: [24, 56],
+    }),
+    zIndexOffset: 1000,
+  }).addTo(map);
+
+  monsterLayer = L.layerGroup().addTo(map);
+
+  L.control
+    .attribution({ position: 'bottomright', prefix: false })
+    .addAttribution('Esri 衛星·地名')
+    .addTo(map);
+}
+
+function stopGps() {
+  if (gpsWatchId != null) {
+    navigator.geolocation.clearWatch(gpsWatchId);
+    gpsWatchId = null;
+  }
+  gpsMode = false;
+  const btn = $('btnGps');
+  if (btn) btn.textContent = '用我的位置';
+}
+
+function startGps() {
+  if (!navigator.geolocation) {
+    setStatus('gpsStatus', '此瀏覽器不支援定位。請改用方向鍵在地圖上行走。');
+    return;
+  }
+  setStatus('gpsStatus', '正在取得 GPS…請允許定位權限。');
+  gpsMode = true;
+  $('btnGps').textContent = 'GPS 跟隨中';
+  keysDown.clear();
+
+  gpsWatchId = navigator.geolocation.watchPosition(
+    (pos) => {
+      const { latitude, longitude } = pos.coords;
+      const prevLng = playerLng;
+      playerLat = latitude;
+      playerLng = longitude;
+      displayLat = latitude;
+      displayLng = longitude;
+      if (longitude < prevLng - 1e-7) facingLeft = true;
+      else if (longitude > prevLng + 1e-7) facingLeft = false;
+      isWalking = pos.coords.speed != null && pos.coords.speed > 0.3;
+      updatePlayerMarker();
+      map.panTo([displayLat, displayLng], { animate: true, duration: 0.35 });
+      setStatus('gpsStatus', `GPS 定位中（誤差約 ${Math.round(pos.coords.accuracy || 0)} 公尺）。按方向鍵可改手動走。`);
+      renderNearbyList();
+    },
+    (err) => {
+      const hints = {
+        1: '定位被拒絕：請到瀏覽器或系統設定允許此網站使用位置，再按一次「用我的位置」。',
+        2: '無法取得位置（訊號不佳）。請到戶外或開啟 Wi‑Fi 輔助定位後重試。',
+        3: '定位逾時。請確認 GPS 已開啟，稍後再試。',
+      };
+      setStatus('gpsStatus', hints[err.code] || `定位錯誤（${err.message}），請改用手動方向鍵。`);
+      stopGps();
+    },
+    { enableHighAccuracy: true, maximumAge: 2000, timeout: 15000 },
+  );
+}
+
+function onManualControl() {
+  if (gpsMode) {
+    stopGps();
+    setStatus('gpsStatus', '已切換為手動行走（方向鍵 / WASD）。');
+  }
+}
+
+function movementVector() {
+  let nx = 0;
+  let ny = 0;
+  if (keysDown.has('up')) ny += 1;
+  if (keysDown.has('down')) ny -= 1;
+  if (keysDown.has('left')) nx -= 1;
+  if (keysDown.has('right')) nx += 1;
+  if (nx === 0 && ny === 0) return null;
+  const len = Math.hypot(nx, ny) || 1;
+  return { nx: nx / len, ny: ny / len };
+}
+
+function gameLoop(ts) {
+  if (!lastFrame) lastFrame = ts;
+  const dt = Math.min(0.05, (ts - lastFrame) / 1000);
+  lastFrame = ts;
+
+  if (!gpsMode) {
+    const vec = movementVector();
+    if (vec) {
+      isWalking = true;
+      if (vec.nx < 0) facingLeft = true;
+      if (vec.nx > 0) facingLeft = false;
+      const north = vec.ny * WALK_SPEED_MPS * dt;
+      const east = vec.nx * WALK_SPEED_MPS * dt;
+      const { dLat, dLng } = metersToDelta(playerLat, north, east);
+      playerLat += dLat;
+      playerLng += dLng;
+      const smooth = 1 - Math.exp(-12 * dt);
+      displayLat += (playerLat - displayLat) * smooth;
+      displayLng += (playerLng - displayLng) * smooth;
+      updatePlayerMarker();
+    } else {
+      isWalking = false;
+      const smooth = 1 - Math.exp(-12 * dt);
+      displayLat += (playerLat - displayLat) * smooth;
+      displayLng += (playerLng - displayLng) * smooth;
+      if (Math.abs(displayLat - playerLat) > 1e-8 || Math.abs(displayLng - playerLng) > 1e-8) {
+        updatePlayerMarker();
+      }
+    }
+  } else {
+    updatePlayerMarker();
+  }
+
+  animId = requestAnimationFrame(gameLoop);
+}
+
+function bindKeys() {
+  const mapDir = (code) => {
+    if (['ArrowUp', 'KeyW'].includes(code)) return 'up';
+    if (['ArrowDown', 'KeyS'].includes(code)) return 'down';
+    if (['ArrowLeft', 'KeyA'].includes(code)) return 'left';
+    if (['ArrowRight', 'KeyD'].includes(code)) return 'right';
+    return null;
+  };
+  window.addEventListener('keydown', (e) => {
+    const d = mapDir(e.code);
+    if (!d) return;
+    e.preventDefault();
+    onManualControl();
+    keysDown.add(d);
+  });
+  window.addEventListener('keyup', (e) => {
+    const d = mapDir(e.code);
+    if (d) keysDown.delete(d);
+  });
+
+  document.querySelectorAll('.dpad-btn').forEach((btn) => {
+    const dir = btn.getAttribute('data-dir');
+    const down = (e) => {
+      e.preventDefault();
+      onManualControl();
+      keysDown.add(dir);
+    };
+    const up = () => keysDown.delete(dir);
+    btn.addEventListener('pointerdown', down);
+    btn.addEventListener('pointerup', up);
+    btn.addEventListener('pointerleave', up);
+    btn.addEventListener('pointercancel', up);
+  });
+}
+
+function toggleMapStyle() {
+  const btn = $('btnMapStyle');
+  if (mapMode === 'satellite') {
+    map.removeLayer(baseSatellite);
+    map.removeLayer(labelLayer);
+    osmLayer.addTo(map);
+    mapMode = 'street';
+    btn.textContent = '衛星圖';
+    setStatus('gpsStatus', '已切換為 OpenStreetMap 街道圖。');
+  } else {
+    map.removeLayer(osmLayer);
+    baseSatellite.addTo(map);
+    labelLayer.addTo(map);
+    mapMode = 'satellite';
+    btn.textContent = '街道圖';
+    setStatus('gpsStatus', '已切換為 Esri 衛星圖 + 地名標籤。');
+  }
+}
+
+function toggleFullscreen() {
+  const root = document.documentElement;
+  if (!document.fullscreenElement) {
+    root.requestFullscreen?.().catch(() => {
+      setStatus('gpsStatus', '無法進入全螢幕：此瀏覽器可能不支援，請用手動放大。');
+    });
+    $('btnFullscreen').textContent = '退出全螢幕';
+  } else {
+    document.exitFullscreen?.();
+    $('btnFullscreen').textContent = '全螢幕';
+  }
+}
+
+async function searchNominatim(q) {
+  const url = new URL('https://nominatim.openstreetmap.org/search');
+  url.searchParams.set('format', 'json');
+  url.searchParams.set('limit', '5');
+  url.searchParams.set('q', q);
+  const res = await fetch(url, {
+    headers: { Accept: 'application/json', 'User-Agent': 'MonsterSatelliteGame/1.0 (educational; GitHub Pages)' },
+  });
+  if (!res.ok) throw new Error('搜尋服務暫時無法使用');
+  return res.json();
+}
+
+function flyDurationSec(distM) {
+  const t = 5.5 + Math.min(1, distM / 40000) * 4;
+  return Math.min(9.5, Math.max(5.5, t));
+}
+
+function animateFlyTo(targetLat, targetLng) {
+  const startLat = playerLat;
+  const startLng = playerLng;
+  const dist = haversineMeters(startLat, startLng, targetLat, targetLng);
+  const totalMs = flyDurationSec(dist) * 1000;
+  const fx = $('flyFx');
+  fx.classList.remove('hidden', 'phase-crouch', 'phase-fly', 'phase-land');
+  fx.classList.add('phase-crouch');
+
+  const crouchMs = 800;
+  const landMs = 1200;
+  const flyMs = Math.max(500, totalMs - crouchMs - landMs);
+  const start = performance.now();
+
+  function easeInOut(t) {
+    return t < 0.5 ? 2 * t * t : 1 - (-2 * t + 2) ** 2 / 2;
+  }
+
+  return new Promise((resolve) => {
+    setTimeout(() => {
+      fx.classList.remove('phase-crouch');
+      fx.classList.add('phase-fly');
+    }, crouchMs);
+
+    function frame(now) {
+      const elapsed = now - start;
+      if (elapsed < crouchMs) {
+        requestAnimationFrame(frame);
+        return;
+      }
+      const flyElapsed = elapsed - crouchMs;
+      if (flyElapsed <= flyMs) {
+        const p = easeInOut(flyElapsed / flyMs);
+        playerLat = startLat + (targetLat - startLat) * p;
+        playerLng = startLng + (targetLng - startLng) * p;
+        displayLat = playerLat;
+        displayLng = playerLng;
+        updatePlayerMarker();
+        map.setView([displayLat, displayLng], map.getZoom(), { animate: false });
+        requestAnimationFrame(frame);
+        return;
+      }
+      const landElapsed = flyElapsed - flyMs;
+      playerLat = targetLat;
+      playerLng = targetLng;
+      displayLat = targetLat;
+      displayLng = targetLng;
+      updatePlayerMarker();
+      map.setView([targetLat, targetLng], map.getZoom(), { animate: false });
+      if (landElapsed < landMs) {
+        fx.classList.remove('phase-fly');
+        fx.classList.add('phase-land');
+        requestAnimationFrame(frame);
+        return;
+      }
+      fx.classList.add('hidden');
+      respawnNearby(true);
+      setStatus('flyStatus', '已降落！附近怪獸已重新出現。');
+      resolve();
+    }
+    requestAnimationFrame(frame);
+  });
+}
+
+async function onFlySearch() {
+  const q = $('flyQuery').value.trim();
+  if (!q) {
+    setStatus('flyStatus', '請輸入地址或地標名稱。');
+    return;
+  }
+  setStatus('flyStatus', '搜尋中…');
+  const list = $('flyResults');
+  list.innerHTML = '';
+  try {
+    const results = await searchNominatim(q);
+    if (!results.length) {
+      setStatus('flyStatus', '找不到結果，請換關鍵字或改試英文地名。');
+      return;
+    }
+    setStatus('flyStatus', `找到 ${results.length} 筆，點選前往：`);
+    results.forEach((r) => {
+      const li = document.createElement('li');
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.textContent = r.display_name;
+      b.addEventListener('click', async () => {
+        const lat = parseFloat(r.lat);
+        const lon = parseFloat(r.lon);
+        setStatus('flyStatus', '超人飛行中…可等落地或先瀏覽地圖。');
+        await animateFlyTo(lat, lon);
+      });
+      li.appendChild(b);
+      list.appendChild(li);
+    });
+  } catch {
+    setStatus('flyStatus', '搜尋失敗：請檢查網路，或稍後再試 Nominatim。');
+  }
+}
+
+async function checkUpdate() {
+  setStatus('updateStatus', '檢查中…');
+  try {
+    const res = await fetch(`index.html?v=${ASSET_V}&check=${Date.now()}`, { cache: 'no-store' });
+    const html = await res.text();
+    const match = html.match(/meta name="game-version" content="([^"]+)"/);
+    const remote = match?.[1];
+    if (remote && remote !== VERSION_LABEL) {
+      setStatus('updateStatus', `發現新版「${remote}」，正在重新整理…`);
+      setTimeout(() => location.reload(), 600);
+    } else {
+      setStatus('updateStatus', '已是最新版。');
+    }
+  } catch {
+    setStatus('updateStatus', '無法連線檢查更新，請確認網路後再試。');
+  }
+}
+
+function bindUi() {
+  $('btnCheckUpdate')?.addEventListener('click', checkUpdate);
+  $('btnGps')?.addEventListener('click', () => (gpsMode ? stopGps() : startGps()));
+  $('btnMapStyle')?.addEventListener('click', toggleMapStyle);
+  $('btnFullscreen')?.addEventListener('click', toggleFullscreen);
+
+  $('btnFlyOpen')?.addEventListener('click', () => {
+    $('flyPanel').classList.toggle('hidden');
+  });
+  $('btnFlySearch')?.addEventListener('click', onFlySearch);
+  $('flyQuery')?.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') onFlySearch();
+  });
+
+  $('btnThrow')?.addEventListener('click', doThrow);
+  $('btnSupply')?.addEventListener('click', doSupply);
+  $('btnBallNormal')?.addEventListener('click', () => {
+    selectedBall = '普通球';
+    $('btnBallNormal').classList.add('active');
+    $('btnBallGreat').classList.remove('active');
+  });
+  $('btnBallGreat')?.addEventListener('click', () => {
+    selectedBall = '高級球';
+    $('btnBallGreat').classList.add('active');
+    $('btnBallNormal').classList.remove('active');
+  });
+
+  document.querySelectorAll('.nav-btn, .back-link').forEach((el) => {
+    el.addEventListener('click', () => {
+      const target = el.getAttribute('data-nav');
+      if (target) navTo(target);
+    });
+  });
+
+  document.addEventListener('fullscreenchange', () => {
+    $('btnFullscreen').textContent = document.fullscreenElement ? '退出全螢幕' : '全螢幕';
+  });
+}
+
+function init() {
+  $('versionTag').textContent = VERSION_LABEL;
+  initMap();
+  bindKeys();
+  bindUi();
+  respawnNearby(true);
+  animId = requestAnimationFrame(gameLoop);
+
+  let movedCells = 0;
+  const lastCell = { lat: 0, lng: 0 };
+  setInterval(() => {
+    const cLat = Math.floor(playerLat * 200);
+    const cLng = Math.floor(playerLng * 200);
+    if (cLat !== lastCell.lat || cLng !== lastCell.lng) {
+      lastCell.lat = cLat;
+      lastCell.lng = cLng;
+      movedCells += 1;
+      if (movedCells % 3 === 0) respawnNearby(false);
+      renderNearbyList();
+    }
+  }, 2000);
+}
+
+init();

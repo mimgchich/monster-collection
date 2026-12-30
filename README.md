@@ -1,0 +1,52 @@
+# 怪獸收集・衛星街道版
+
+在手機瀏覽器裡，沿 **Esri 衛星街道** 走走捕捉 12 種原創怪獸的靜態網頁小遊戲。無需建置，適合部署到 **GitHub Pages**。
+
+## 線上遊玩（GitHub Pages）
+
+1. 將此資料夾推送到 GitHub 儲存庫。
+2. 到儲存庫 **Settings → Pages**，Source 選 **Deploy from a branch**，分支選 `main`（或 `master`），資料夾選 **`/ (root)`**。
+3. 等待數分鐘後，公開網址會是：`https://<你的帳號>.github.io/<儲存庫名稱>/`
+
+直接用瀏覽器開啟根目錄的 `index.html` 即可（本機可用簡易 HTTP 伺服器，例如 `npx serve .`）。
+
+## 玩法簡介
+
+- **地圖**：預設 Esri World Imagery 衛星圖 + 街道地名標籤；可切換 OpenStreetMap 街道圖、全螢幕。
+- **移動**：右下角方向鍵或鍵盤 **方向鍵 / WASD**（可斜走、按住連續走）。按 **「用我的位置」** 以 GPS 跟著真實步行；再按方向鍵會改回手動。
+- **捕捉範圍**：腳下白色 **虛線圓** 為 **60 公尺**；列表顯示附近 7 隻怪獸的距離與方位。
+- **✈ 前往**：用 Nominatim 搜尋地址／地標，選結果後超人飛行到該處，落地後附近怪獸會刷新。
+- **捕捉**：進入捕捉畫面，等時機圈縮小後按 **「丟球！」**；可切換普通球／高級球，球用完可按 **補給**（有冷卻）。
+- **圖鑑**：12 種怪獸、進化進度條；每種兩段進化（例如芽芽獸→青葉獸→森之守護獸）。
+- **進度**：存在瀏覽器 `localStorage`，鍵名 **`monster-satellite-v1`**（與其他版本分開）。公開連結誰都能開，但進度只在本機。
+
+頂部 **「檢查更新」** 會抓取最新 `index.html` 比對版本；有新版會自動重新整理。
+
+## 地圖版權與 Esri 標示
+
+- 衛星圖磚：[Esri World Imagery](https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer)
+- 地名標籤：Esri Reference / World Boundaries and Places
+
+依 Esri 授權，**非商業使用** 時須在畫面上保留來源標示（頁面底部與 Leaflet attribution 已註明）。商業用途請自行確認 Esri 授權條款。
+
+## 開發者檢查
+
+```bash
+node test-game.mjs
+node --check app.js game.js
+```
+
+- `game.js`：純邏輯（怪獸資料、進化門檻、距離、捕捉率、生成偏移等），可被 Node 與瀏覽器 import。
+- `app.js`：地圖與 UI（Leaflet 1.9.4 自 unpkg CDN）。
+
+## 檔案
+
+| 檔案 | 說明 |
+|------|------|
+| `index.html` | 進入點 |
+| `style.css` | 樣式（手機優先、safe-area） |
+| `app.js` | 地圖與介面 |
+| `game.js` | 遊戲邏輯 |
+| `test-game.mjs` | Node 單元測試 |
+
+版本標記：**衛星正式版（12/30）** · 靜態資源 `?v=20261230-1`
