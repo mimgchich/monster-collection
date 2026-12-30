@@ -25,6 +25,9 @@ import {
   bboxSpanDeg,
   dedupeMapillaryImages,
   streetApplyResultAllowed,
+  imageCoordinates,
+  classifyMapillaryToken,
+  formatStreetDebug,
 } from './game.js';
 
 let failed = 0;
@@ -190,6 +193,63 @@ assert(duped.length === 2 && duped[0].id === 'x' && duped[1].id === 'y', 'dedupe
 
 assert(streetApplyResultAllowed(3, 3) === true, '同序號可套用');
 assert(streetApplyResultAllowed(2, 3) === false, '舊序號應捨棄');
+
+const compOnly = { id: 'c', computed_geometry: { coordinates: [lonT + 0.00005, latT] } };
+const geomOnly = { id: 'g', geometry: { coordinates: [lonT + 0.0002, latT] } };
+const both = {
+  id: 'b2',
+  computed_geometry: { coordinates: [lonT + 0.00001, latT] },
+  geometry: { coordinates: [lonT + 0.01, latT] },
+};
+assert(
+  imageCoordinates(compOnly)?.[0] === lonT + 0.00005,
+  'imageCoordinates 優先 computed_geometry',
+);
+assert(imageCoordinates(geomOnly)?.[0] === lonT + 0.0002, 'imageCoordinates fallback geometry');
+assert(imageCoordinates({ id: 'x' }) === null, 'imageCoordinates 皆無回 null');
+assert(imageCoordinates(both)?.[0] === lonT + 0.00001, 'computed 優於 geometry');
+
+const computedNearest = [
+  { id: 'far', geometry: { coordinates: [lonT + 0.01, latT] } },
+  { id: 'near', computed_geometry: { coordinates: [lonT + 0.00002, latT + 0.00002] } },
+];
+const withComputed = nearestImage(computedNearest, latT, lonT);
+assert(withComputed && withComputed.image.id === 'near', 'nearest 用 computed_geometry');
+
+assert(classifyMapillaryToken('MLY|app|secret').ok === true, 'MLY| 雙 pipe 為 client');
+assert(classifyMapillaryToken('MLY|onlyone').ok === false, 'MLY| 缺 pipe 不為 client');
+assert(classifyMapillaryToken('plain-token').kind === 'non_client', '非 MLY 為 non_client');
+assert(classifyMapillaryToken('').kind === 'empty', '空 token');
+
+const dbgLine = formatStreetDebug({
+  lat: latT,
+  lon: lonT,
+  tokenMly: true,
+  tokenLength: 24,
+  authMode: 'header',
+  httpStatus: 200,
+  radiusCounts: [
+    { radiusM: 250, count: 3 },
+    { radiusM: 500, count: 0 },
+  ],
+  apiErrorMessage: null,
+});
+assert(dbgLine.includes('查詢座標'), '診斷含座標');
+assert(dbgLine.includes('HTTP 200'), '診斷含 HTTP 狀態');
+assert(dbgLine.includes('250m:3'), '診斷含張數');
+assert(dbgLine.includes('授權：標頭'), '診斷含授權方式');
+
+const dbgErr = formatStreetDebug({
+  lat: 48.8584,
+  lon: 2.2945,
+  tokenMly: false,
+  tokenLength: 10,
+  authMode: 'query',
+  httpStatus: 403,
+  radiusCounts: [{ radiusM: 250, count: 0 }],
+  apiErrorMessage: 'x'.repeat(250),
+});
+assert(dbgErr.includes('API：') && dbgErr.length < 400, 'API 錯誤截斷 200 字');
 
 if (failed) {
   console.error(`\n${failed} 項測試失敗`);

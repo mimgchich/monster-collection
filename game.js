@@ -411,8 +411,67 @@ export function streetApplyResultAllowed(fetchSeq, latestSeq) {
 /**
  * @typedef {Object} MapillaryImageLike
  * @property {string} id
- * @property {{ coordinates: [number, number] }} geometry
+ * @property {{ coordinates: [number, number] }} [geometry]
+ * @property {{ coordinates: [number, number] }} [computed_geometry]
  */
+
+/**
+ * Mapillary 影像座標：computed_geometry 優先，否則 geometry
+ * @param {MapillaryImageLike|object|null|undefined} img
+ * @returns {[number, number]|null} [經度, 緯度]
+ */
+export function imageCoordinates(img) {
+  const computed = img?.computed_geometry?.coordinates;
+  if (Array.isArray(computed) && computed.length >= 2) return [computed[0], computed[1]];
+  const geom = img?.geometry?.coordinates;
+  if (Array.isArray(geom) && geom.length >= 2) return [geom[0], geom[1]];
+  return null;
+}
+
+/**
+ * @param {string|null|undefined} token
+ * @returns {{ ok: boolean, kind: 'empty'|'client'|'non_client'|'mly_malformed' }}
+ */
+export function classifyMapillaryToken(token) {
+  const t = (typeof token === 'string' ? token : '').trim();
+  if (!t) return { ok: false, kind: 'empty' };
+  if (t.startsWith('MLY|')) {
+    const pipeCount = (t.match(/\|/g) || []).length;
+    if (pipeCount >= 2) return { ok: true, kind: 'client' };
+    return { ok: false, kind: 'mly_malformed' };
+  }
+  return { ok: false, kind: 'non_client' };
+}
+
+/**
+ * 街景查詢診斷列（純文字，供 UI 與測試）
+ * @param {{
+ *   lat: number,
+ *   lon: number,
+ *   tokenMly: boolean,
+ *   tokenLength: number,
+ *   authMode: 'header'|'query'|null,
+ *   httpStatus: number|null,
+ *   radiusCounts: Array<{ radiusM: number, count: number }>,
+ *   apiErrorMessage?: string|null,
+ * }} d
+ * @returns {string}
+ */
+export function formatStreetDebug(d) {
+  const coord = `查詢座標 ${d.lat.toFixed(4)}°, ${d.lon.toFixed(4)}°`;
+  const tok = `Token：MLY|${d.tokenMly ? '是' : '否'}，長度 ${d.tokenLength}`;
+  const auth =
+    d.authMode === 'query' ? '網址' : d.authMode === 'header' ? '標頭' : '—';
+  const http = d.httpStatus != null ? `HTTP ${d.httpStatus}` : 'HTTP —';
+  const counts = (d.radiusCounts ?? []).map(({ radiusM, count }) => `${radiusM}m:${count}`).join(' ');
+  const parts = [coord, tok, `授權：${auth}`, http, counts];
+  if (d.apiErrorMessage) {
+    const raw = String(d.apiErrorMessage);
+    const msg = raw.length > 200 ? `${raw.slice(0, 200)}…` : raw;
+    parts.push(`API：${msg}`);
+  }
+  return parts.join(' · ');
+}
 
 /**
  * @param {MapillaryImageLike[]} images
@@ -425,8 +484,8 @@ export function nearestImage(images, lat, lon) {
   let best = null;
   let bestD = Infinity;
   for (const img of images) {
-    const coords = img.geometry?.coordinates;
-    if (!coords || coords.length < 2) continue;
+    const coords = imageCoordinates(img);
+    if (!coords) continue;
     const imgLon = coords[0];
     const imgLat = coords[1];
     const d = haversineMeters(lat, lon, imgLat, imgLon);

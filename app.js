@@ -21,15 +21,21 @@ import {
   tileBboxesForRadius,
   dedupeMapillaryImages,
   streetApplyResultAllowed,
-} from './game.js?v=20261230-4';
+  classifyMapillaryToken,
+  formatStreetDebug,
+} from './game.js?v=20261231-1';
 
 const STORAGE_KEY = 'monster-satellite-v1';
 const MAPILLARY_TOKEN_KEY = 'monster-mapillary-token';
-const ASSET_V = '20261230-4';
-const VERSION_LABEL = '街景刷新版（12/30）';
+const ASSET_V = '20261231-1';
+const VERSION_LABEL = '街景診斷版（12/31）';
 const STREET_REFRESH_M = 25;
 const MAPILLARY_FETCH_LIMIT = '100';
 const MAPILLARY_API = 'https://graph.mapillary.com/images';
+const MAPILLARY_FIELDS =
+  'id,geometry,computed_geometry,captured_at,compass_angle,thumb_1024_url,is_pano';
+const TOKEN_FORMAT_WARN =
+  '這不像 Client Token（應為 MLY| 開頭），請複製 Access Token 的 View，不要貼 Client secret';
 const DEFAULT_CENTER = [25.033964, 121.564468];
 
 const ESRI_IMG =
@@ -166,43 +172,184 @@ function mapillaryErrorMessage(errBody, status) {
   return '無法取得街景資料，請檢查網路連線後再試。';
 }
 
-async function fetchMapillaryImagesInBboxString(bbox, token) {
+/**
+ * @typedef {'header'|'query'} MapillaryAuthMode
+ * @typedef {{ ok: boolean, status: number, data: object[], apiError: string|null, authModeUsed: MapillaryAuthMode }} MapillaryBboxResult
+ */
+
+/**
+ * @param {string} bbox
+ * @param {string} token
+ * @param {MapillaryAuthMode} authMode
+ * @returns {Promise<MapillaryBboxResult>}
+ */
+async function fetchMapillaryImagesInBboxString(bbox, token, authMode) {
   const url = new URL(MAPILLARY_API);
-  url.searchParams.set('access_token', token);
-  url.searchParams.set(
-    'fields',
-    'id,geometry,captured_at,compass_angle,thumb_1024_url,is_pano',
-  );
+  if (authMode === 'query') url.searchParams.set('access_token', token);
+  url.searchParams.set('fields', MAPILLARY_FIELDS);
   url.searchParams.set('bbox', bbox);
   url.searchParams.set('limit', MAPILLARY_FETCH_LIMIT);
-  const res = await fetch(url.toString(), { headers: { Accept: 'application/json' } });
+  /** @type {Record<string, string>} */
+  const headers = { Accept: 'application/json' };
+  if (authMode === 'header') headers.Authorization = `OAuth ${token}`;
+  const res = await fetch(url.toString(), { headers });
   let body = null;
   try {
     body = await res.json();
   } catch {
     body = null;
   }
-  if (!res.ok) {
-    throw new Error(mapillaryErrorMessage(body, res.status));
-  }
-  return body?.data ?? [];
+  const apiError =
+    typeof body?.error?.message === 'string' ? body.error.message : null;
+  return {
+    ok: res.ok,
+    status: res.status,
+    data: res.ok ? body?.data ?? [] : [],
+    apiError,
+    authModeUsed: authMode,
+  };
 }
 
 /**
- * @returns {Promise<{ images: object[], searchedRadiusM: number }>}
+ * @param {string} bbox
+ * @param {string} token
+ * @param {MapillaryAuthMode|null} knownAuth
+ * @returns {Promise<MapillaryBboxResult>}
+ */
+async function fetchMapillaryBboxWithAuth(bbox, token, knownAuth) {
+  if (knownAuth) {
+    return fetchMapillaryImagesInBboxString(bbox, token, knownAuth);
+  }
+  const headerTry = await fetchMapillaryImagesInBboxString(bbox, token, 'header');
+  if (headerTry.status === 401 || headerTry.status === 403) {
+    const queryTry = await fetchMapillaryImagesInBboxString(bbox, token, 'query');
+    return queryTry;
+  }
+  return headerTry;
+}
+
+/**
+ * @param {string[]} bboxes
+ * @param {string} token
+ * @param {MapillaryAuthMode|null} knownAuth
+ */
+async function fetchMapillaryTiles(bboxes, token, knownAuth) {
+  /** @type {MapillaryAuthMode|null} */
+  let auth = knownAuth;
+  /** @type {MapillaryBboxResult[]} */
+  const results = [];
+  if (!bboxes.length) return { results, auth };
+
+  const safeFetch = async (bbox, mode) => {
+    try {
+      return await fetchMapillaryBboxWithAuth(bbox, token, mode);
+    } catch {
+      return {
+        ok: false,
+        status: 0,
+        data: [],
+        apiError: null,
+        authModeUsed: auth ?? 'header',
+      };
+    }
+  };
+
+  if (!auth) {
+    const first = await safeFetch(bboxes[0], null);
+    auth = first.authModeUsed;
+    results.push(first);
+    const rest = bboxes.slice(1);
+    if (rest.length) {
+      const restResults = await Promise.all(rest.map((bbox) => safeFetch(bbox, auth)));
+      results.push(...restResults);
+    }
+  } else {
+    const all = await Promise.all(bboxes.map((bbox) => safeFetch(bbox, auth)));
+    results.push(...all);
+  }
+  return { results, auth };
+}
+
+/**
+ * @returns {Promise<{ images: object[], searchedRadiusM: number, debug: object }>}
  */
 async function fetchMapillaryImagesNear(lat, lon, token) {
   let lastRadius = MAPILLARY_SEARCH_RADIUS_STEPS_M[MAPILLARY_SEARCH_RADIUS_STEPS_M.length - 1];
+  /** @type {MapillaryAuthMode|null} */
+  let resolvedAuth = null;
+  let lastHttpStatus = /** @type {number|null} */ (null);
+  let apiErrorMessage = /** @type {string|null} */ (null);
+  /** @type {Array<{ radiusM: number, count: number }>} */
+  const radiusCounts = [];
+  let anyTileOk = false;
+
   for (const radiusM of MAPILLARY_SEARCH_RADIUS_STEPS_M) {
     lastRadius = radiusM;
     const bboxes = tileBboxesForRadius(lat, lon, radiusM);
-    const batches = await Promise.all(bboxes.map((b) => fetchMapillaryImagesInBboxString(b, token)));
+    const { results: tileResults, auth } = await fetchMapillaryTiles(bboxes, token, resolvedAuth);
+    if (auth) resolvedAuth = auth;
+
+    const okTiles = tileResults.filter((r) => r.ok);
+    const failTiles = tileResults.filter((r) => !r.ok);
+    if (okTiles.length) anyTileOk = true;
+    if (failTiles.length) {
+      lastHttpStatus = failTiles[failTiles.length - 1].status;
+      const err = failTiles.map((r) => r.apiError).find(Boolean);
+      if (err) apiErrorMessage = err;
+    }
+    if (okTiles.length) {
+      lastHttpStatus = okTiles[okTiles.length - 1].status;
+    }
+
+    const batches = tileResults.map((r) => (r.ok ? r.data : []));
     const images = dedupeMapillaryImages(batches.flat());
+    radiusCounts.push({ radiusM, count: images.length });
     if (images.length) {
-      return { images, searchedRadiusM: radiusM };
+      return {
+        images,
+        searchedRadiusM: radiusM,
+        debug: buildStreetDebugPayload(lat, lon, token, resolvedAuth, lastHttpStatus, radiusCounts, apiErrorMessage),
+      };
     }
   }
-  return { images: [], searchedRadiusM: lastRadius };
+
+  const debug = buildStreetDebugPayload(
+    lat,
+    lon,
+    token,
+    resolvedAuth,
+    lastHttpStatus,
+    radiusCounts,
+    apiErrorMessage,
+  );
+
+  if (!anyTileOk) {
+    const err = new Error(mapillaryErrorMessage({ error: { message: apiErrorMessage } }, lastHttpStatus ?? 0));
+    err.streetDebug = debug;
+    throw err;
+  }
+
+  return { images: [], searchedRadiusM: lastRadius, debug };
+}
+
+function buildStreetDebugPayload(lat, lon, token, authMode, httpStatus, radiusCounts, apiErrorMessage) {
+  const cls = classifyMapillaryToken(token);
+  return {
+    lat,
+    lon,
+    tokenMly: cls.kind === 'client',
+    tokenLength: token.length,
+    authMode,
+    httpStatus,
+    radiusCounts,
+    apiErrorMessage,
+  };
+}
+
+function renderStreetDebug(debug) {
+  const el = $('streetDebug');
+  if (!el || !debug) return;
+  el.textContent = formatStreetDebug(debug);
 }
 
 function formatStreetSearchRadiusKm(radiusM) {
@@ -213,11 +360,15 @@ function formatStreetSearchRadiusKm(radiusM) {
   return `約 ${radiusM} 公尺`;
 }
 
-function clearStreetViewPanel(message = '') {
+function clearStreetViewPanel(message = '', { keepDebug = false } = {}) {
   lastShownStreetId = null;
   $('streetImageWrap')?.classList.add('hidden');
   $('streetMeta').innerHTML = '';
   setStatus('streetStatus', message);
+  if (!keepDebug) {
+    const dbg = $('streetDebug');
+    if (dbg) dbg.textContent = '';
+  }
 }
 
 function requestStreetRefresh(lat, lon, { force = false } = {}) {
@@ -238,21 +389,23 @@ async function drainStreetRefreshQueue() {
   streetPending = null;
   const fetchSeq = job.seq;
   streetFetchInFlight = true;
-  clearStreetViewPanel(`尋找附近街景…（${job.lat.toFixed(4)}°, ${job.lon.toFixed(4)}°）`);
+  clearStreetViewPanel(`尋找附近街景…（${job.lat.toFixed(4)}°, ${job.lon.toFixed(4)}°）`, { keepDebug: true });
   try {
     const token = getMapillaryToken();
     if (!token) {
       clearStreetViewPanel('');
       return;
     }
-    const { images, searchedRadiusM } = await fetchMapillaryImagesNear(job.lat, job.lon, token);
+    const { images, searchedRadiusM, debug } = await fetchMapillaryImagesNear(job.lat, job.lon, token);
     if (!streetApplyResultAllowed(fetchSeq, streetRequestSeq)) return;
+    renderStreetDebug(debug);
     lastStreetQueryLat = job.lat;
     lastStreetQueryLng = job.lon;
     const nearest = nearestImage(images, job.lat, job.lon);
     if (!nearest) {
       clearStreetViewPanel(
         `這附近${formatStreetSearchRadiusKm(searchedRadiusM)}內沒有 Mapillary 街景照片（各城市覆蓋不同），換個地點或走近大馬路試試。`,
+        { keepDebug: true },
       );
       return;
     }
@@ -281,7 +434,10 @@ async function drainStreetRefreshQueue() {
     setStatus('streetStatus', '');
   } catch (e) {
     if (!streetApplyResultAllowed(fetchSeq, streetRequestSeq)) return;
-    clearStreetViewPanel('');
+    clearStreetViewPanel('', { keepDebug: true });
+    if (e && typeof e === 'object' && 'streetDebug' in e) {
+      renderStreetDebug(e.streetDebug);
+    }
     const msg = e instanceof Error ? e.message : '無法取得街景，請稍後再試。';
     setStatus('streetStatus', msg);
   } finally {
@@ -338,6 +494,13 @@ function syncMapillaryTokenUi() {
   }
   const hint = $('streetTokenHint');
   if (hint) hint.classList.toggle('hidden', Boolean(token));
+  const warn = $('streetTokenFormatWarn');
+  if (warn) {
+    const cls = classifyMapillaryToken(token);
+    const show = Boolean(token) && !cls.ok;
+    warn.textContent = show ? TOKEN_FORMAT_WARN : '';
+    warn.classList.toggle('hidden', !show);
+  }
 }
 
 function setStreetViewEnabled(on) {
