@@ -11,12 +11,15 @@ import {
   CATCH_RADIUS_M,
   SPAWN_COUNT,
   getMonsterById,
-} from './game.js';
+  WALK_SPEED_MPS,
+  TAP_STEP_M,
+  movementVectorFromKeys,
+  stepPosition,
+} from './game.js?v=20261230-2';
 
 const STORAGE_KEY = 'monster-satellite-v1';
-const ASSET_V = '20261230-1';
-const VERSION_LABEL = '衛星正式版（12/30）';
-const WALK_SPEED_MPS = 2.8;
+const ASSET_V = '20261230-2';
+const VERSION_LABEL = '移動修復版（12/30）';
 const DEFAULT_CENTER = [25.033964, 121.564468];
 
 const ESRI_IMG =
@@ -44,6 +47,9 @@ let gpsWatchId = null;
 const keysDown = new Set();
 let lastFrame = 0;
 let animId = 0;
+let lastNearbyListRender = 0;
+let markerIconWalking = false;
+let markerIconFacingLeft = false;
 
 let playerMarker = null;
 let radiusCircle = null;
@@ -132,23 +138,42 @@ function playerIconHtml() {
 function updatePlayerMarker() {
   if (!playerMarker) return;
   playerMarker.setLatLng([displayLat, displayLng]);
-  playerMarker.setIcon(
-    L.divIcon({
-      className: 'avatar-marker',
-      html: playerIconHtml(),
-      iconSize: [48, 64],
-      iconAnchor: [24, 56],
-    }),
-  );
+  if (isWalking !== markerIconWalking || facingLeft !== markerIconFacingLeft) {
+    markerIconWalking = isWalking;
+    markerIconFacingLeft = facingLeft;
+    playerMarker.setIcon(
+      L.divIcon({
+        className: 'avatar-marker',
+        html: playerIconHtml(),
+        iconSize: [48, 64],
+        iconAnchor: [24, 56],
+      }),
+    );
+  }
   radiusCircle?.setLatLng([displayLat, displayLng]);
 }
 
-function metersToDelta(lat, metersNorth, metersEast) {
-  const cosLat = Math.cos((lat * Math.PI) / 180);
-  return {
-    dLat: metersNorth / 111320,
-    dLng: metersEast / (111320 * cosLat),
-  };
+function applyTapStep() {
+  if (gpsMode) return;
+  const vec = movementVectorFromKeys(keysDown);
+  if (!vec) return;
+  const next = stepPosition(playerLat, playerLng, vec, TAP_STEP_M);
+  playerLat = next.lat;
+  playerLng = next.lng;
+  displayLat = playerLat;
+  displayLng = playerLng;
+  isWalking = true;
+  if (vec.nx < 0) facingLeft = true;
+  if (vec.nx > 0) facingLeft = false;
+  updatePlayerMarker();
+  map?.panTo([displayLat, displayLng], { animate: false });
+  renderNearbyList();
+  lastNearbyListRender = performance.now();
+}
+
+function clearMovementInput() {
+  keysDown.clear();
+  document.querySelectorAll('.dpad-btn.pressed').forEach((btn) => btn.classList.remove('pressed'));
 }
 
 function hashSeed(lat, lng) {
@@ -453,7 +478,7 @@ function startGps() {
   setStatus('gpsStatus', '正在取得 GPS…請允許定位權限。');
   gpsMode = true;
   $('btnGps').textContent = 'GPS 跟隨中';
-  keysDown.clear();
+  clearMovementInput();
 
   gpsWatchId = navigator.geolocation.watchPosition(
     (pos) => {
@@ -491,38 +516,29 @@ function onManualControl() {
   }
 }
 
-function movementVector() {
-  let nx = 0;
-  let ny = 0;
-  if (keysDown.has('up')) ny += 1;
-  if (keysDown.has('down')) ny -= 1;
-  if (keysDown.has('left')) nx -= 1;
-  if (keysDown.has('right')) nx += 1;
-  if (nx === 0 && ny === 0) return null;
-  const len = Math.hypot(nx, ny) || 1;
-  return { nx: nx / len, ny: ny / len };
-}
-
 function gameLoop(ts) {
   if (!lastFrame) lastFrame = ts;
   const dt = Math.min(0.05, (ts - lastFrame) / 1000);
   lastFrame = ts;
 
   if (!gpsMode) {
-    const vec = movementVector();
+    const vec = movementVectorFromKeys(keysDown);
     if (vec) {
       isWalking = true;
       if (vec.nx < 0) facingLeft = true;
       if (vec.nx > 0) facingLeft = false;
-      const north = vec.ny * WALK_SPEED_MPS * dt;
-      const east = vec.nx * WALK_SPEED_MPS * dt;
-      const { dLat, dLng } = metersToDelta(playerLat, north, east);
-      playerLat += dLat;
-      playerLng += dLng;
+      const next = stepPosition(playerLat, playerLng, vec, WALK_SPEED_MPS * dt);
+      playerLat = next.lat;
+      playerLng = next.lng;
       const smooth = 1 - Math.exp(-12 * dt);
       displayLat += (playerLat - displayLat) * smooth;
       displayLng += (playerLng - displayLng) * smooth;
       updatePlayerMarker();
+      map?.panTo([displayLat, displayLng], { animate: false });
+      if (ts - lastNearbyListRender >= 400) {
+        renderNearbyList();
+        lastNearbyListRender = ts;
+      }
     } else {
       isWalking = false;
       const smooth = 1 - Math.exp(-12 * dt);
@@ -553,24 +569,42 @@ function bindKeys() {
     e.preventDefault();
     onManualControl();
     keysDown.add(d);
+    if (!e.repeat) {
+      applyTapStep();
+    }
   });
   window.addEventListener('keyup', (e) => {
     const d = mapDir(e.code);
     if (d) keysDown.delete(d);
   });
+  window.addEventListener('blur', () => {
+    clearMovementInput();
+    isWalking = false;
+  });
 
   document.querySelectorAll('.dpad-btn').forEach((btn) => {
     const dir = btn.getAttribute('data-dir');
+    const stop = () => {
+      keysDown.delete(dir);
+      btn.classList.remove('pressed');
+    };
     const down = (e) => {
       e.preventDefault();
       onManualControl();
+      try {
+        btn.setPointerCapture(e.pointerId);
+      } catch {
+        /* ignore */
+      }
       keysDown.add(dir);
+      btn.classList.add('pressed');
+      applyTapStep();
     };
-    const up = () => keysDown.delete(dir);
     btn.addEventListener('pointerdown', down);
-    btn.addEventListener('pointerup', up);
-    btn.addEventListener('pointerleave', up);
-    btn.addEventListener('pointercancel', up);
+    btn.addEventListener('pointerup', stop);
+    btn.addEventListener('pointercancel', stop);
+    btn.addEventListener('lostpointercapture', stop);
+    btn.addEventListener('contextmenu', (e) => e.preventDefault());
   });
 }
 

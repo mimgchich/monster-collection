@@ -270,3 +270,45 @@ export function spawnOffsets(count, rng, centerLat = 25.04) {
 export function getMonsterById(id) {
   return MONSTERS.find((m) => m.id === id) ?? null;
 }
+
+/** 手動行走速度（公尺/秒） */
+export const WALK_SPEED_MPS = 12;
+
+/** 點按方向鍵單步距離（公尺） */
+export const TAP_STEP_M = 6;
+
+const METERS_PER_DEG_LAT = 111320;
+
+/**
+ * @param {Set<string>|string[]} keys 'up'|'down'|'left'|'right'
+ * @returns {{ nx: number, ny: number }|null} 正規化方向；無按鍵為 null
+ */
+export function movementVectorFromKeys(keys) {
+  const set = keys instanceof Set ? keys : new Set(keys);
+  let nx = 0;
+  let ny = 0;
+  if (set.has('up')) ny += 1;
+  if (set.has('down')) ny -= 1;
+  if (set.has('left')) nx -= 1;
+  if (set.has('right')) nx += 1;
+  if (nx === 0 && ny === 0) return null;
+  const len = Math.hypot(nx, ny) || 1;
+  return { nx: nx / len, ny: ny / len };
+}
+
+/**
+ * @param {number} lat
+ * @param {number} lng
+ * @param {{ nx: number, ny: number }} vec 正規化方向
+ * @param {number} meters 移動距離（公尺）
+ * @returns {{ lat: number, lng: number }}
+ */
+export function stepPosition(lat, lng, vec, meters) {
+  const cosLat = Math.cos((lat * Math.PI) / 180);
+  const north = vec.ny * meters;
+  const east = vec.nx * meters;
+  return {
+    lat: lat + north / METERS_PER_DEG_LAT,
+    lng: lng + east / (METERS_PER_DEG_LAT * cosLat),
+  };
+}

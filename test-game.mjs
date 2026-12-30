@@ -10,6 +10,10 @@ import {
   CATCH_RADIUS_M,
   SPAWN_MIN_M,
   SPAWN_MAX_M,
+  WALK_SPEED_MPS,
+  TAP_STEP_M,
+  movementVectorFromKeys,
+  stepPosition,
 } from './game.js';
 
 let failed = 0;
@@ -64,6 +68,40 @@ for (const o of offs) {
 }
 
 assert(CATCH_RADIUS_M === 60, '捕捉半徑 60m');
+
+assert(WALK_SPEED_MPS >= 10, `行走速度應 >= 10 m/s，得到 ${WALK_SPEED_MPS}`);
+assert(TAP_STEP_M > 0, '點按步距應為正數');
+
+const vUp = movementVectorFromKeys(['up']);
+assert(vUp && Math.abs(vUp.ny - 1) < 1e-6 && Math.abs(vUp.nx) < 1e-6, '上向量');
+
+const vRight = movementVectorFromKeys(new Set(['right']));
+assert(vRight && Math.abs(vRight.nx - 1) < 1e-6 && Math.abs(vRight.ny) < 1e-6, '右向量');
+
+const vLeft = movementVectorFromKeys(['left']);
+assert(vLeft && Math.abs(vLeft.nx + 1) < 1e-6, '左向量');
+
+const vDown = movementVectorFromKeys(['down']);
+assert(vDown && Math.abs(vDown.ny + 1) < 1e-6, '下向量');
+
+const vDiag = movementVectorFromKeys(['up', 'right']);
+assert(vDiag && Math.abs(Math.hypot(vDiag.nx, vDiag.ny) - 1) < 1e-6, '斜走向量長度約 1');
+
+assert(movementVectorFromKeys([]) === null, '無按鍵應為 null');
+
+const baseLat = 25.033964;
+const baseLng = 121.564468;
+const north12 = stepPosition(baseLat, baseLng, { nx: 0, ny: 1 }, 12);
+assert(north12.lat > baseLat && Math.abs(north12.lng - baseLng) < 1e-8, '往北緯度增加');
+const distNorth = haversineMeters(baseLat, baseLng, north12.lat, north12.lng);
+assert(distNorth > 11.5 && distNorth < 12.5, `往北 12m 約 ${distNorth}`);
+
+const eastStep = stepPosition(baseLat, baseLng, { nx: 1, ny: 0 }, 12);
+assert(eastStep.lng > baseLng, '往東經度增加');
+
+const tapNorth = stepPosition(baseLat, baseLng, { nx: 0, ny: 1 }, TAP_STEP_M);
+const tapDist = haversineMeters(baseLat, baseLng, tapNorth.lat, tapNorth.lng);
+assert(tapDist > TAP_STEP_M - 0.5 && tapDist < TAP_STEP_M + 0.5, `點按一步約 ${TAP_STEP_M}m`);
 
 if (failed) {
   console.error(`\n${failed} 項測試失敗`);
