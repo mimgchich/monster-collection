@@ -4,17 +4,17 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
   <meta name="theme-color" content="#0f172a" />
-  <meta name="game-version" content="移動修復版（12/30）" />
+  <meta name="game-version" content="街景逛街版（12/30）" />
   <title>怪獸收集・衛星街道版</title>
-  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css?v=20261230-2" />
-  <link rel="stylesheet" href="style.css?v=20261230-2" />
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css?v=20261230-3" />
+  <link rel="stylesheet" href="style.css?v=20261230-3" />
 </head>
 <body>
   <div id="app">
     <header class="top-bar">
       <div class="brand">
         <h1>怪獸收集</h1>
-        <span class="version-tag" id="versionTag">移動修復版（12/30）</span>
+        <span class="version-tag" id="versionTag">街景逛街版（12/30）</span>
       </div>
       <div class="top-actions">
         <button type="button" id="btnCheckUpdate" class="btn ghost">檢查更新</button>
@@ -25,7 +25,9 @@
     <p class="storage-hint">進度儲存在<strong>這台手機的瀏覽器</strong>（key: monster-satellite-v1）。公開連結誰都能開，換裝置不會同步。</p>
 
     <main id="viewMap" class="view view-active" aria-label="地圖">
-      <div id="map"></div>
+      <div class="map-street-wrap">
+        <div id="map"></div>
+      </div>
       <div class="map-overlay map-search">
         <button type="button" id="btnFlyOpen" class="btn primary">✈ 前往</button>
         <div id="flyPanel" class="fly-panel hidden">
@@ -40,7 +42,26 @@
         <span class="inline-status" id="gpsStatus"></span>
         <button type="button" id="btnMapStyle" class="btn">街道圖</button>
         <button type="button" id="btnFullscreen" class="btn">全螢幕</button>
+        <button type="button" id="btnStreetView" class="btn btn-street-toggle" aria-pressed="false">🚶 街景逛街</button>
       </div>
+      <section id="streetPanel" class="street-panel hidden" aria-label="Mapillary 街景">
+        <div class="street-token-row">
+          <label class="sr-only" for="mapillaryToken">Mapillary Client Token</label>
+          <input type="password" id="mapillaryToken" autocomplete="off" placeholder="Mapillary Client Token（MLY|…）" />
+          <button type="button" id="btnSaveMapillaryToken" class="btn">儲存</button>
+          <button type="button" id="btnClearMapillaryToken" class="btn ghost">清除</button>
+        </div>
+        <p class="street-token-hint" id="streetTokenHint">
+          免費申請：到 <strong>mapillary.com/dashboard/developers</strong> 登入 → Register application → 複製 Client Token 貼上。
+          Token 只存在這台裝置瀏覽器（key: monster-mapillary-token），不會上傳到遊戲伺服器。
+        </p>
+        <p class="street-status" id="streetStatus" aria-live="polite"></p>
+        <div id="streetImageWrap" class="street-image-wrap hidden">
+          <img id="streetImage" alt="附近 Mapillary 街景縮圖" loading="lazy" />
+        </div>
+        <dl class="street-meta" id="streetMeta"></dl>
+        <p class="street-attribution">街景照片 © Mapillary 貢獻者（CC BY-SA）</p>
+      </section>
       <p class="map-move-hint">按住右下方向鍵走動，點按也會走一步</p>
       <div id="flyFx" class="fly-fx hidden" aria-hidden="true">
         <div class="hero-fly">
@@ -107,7 +128,7 @@
     衛星圖資來源 Esri — World Imagery（僅限<strong>非商業</strong>使用須保留標示）。地名標籤：Esri Reference。
   </footer>
 
-  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js?v=20261230-2"></script>
-  <script type="module" src="app.js?v=20261230-2"></script>
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js?v=20261230-3"></script>
+  <script type="module" src="app.js?v=20261230-3"></script>
 </body>
 </html>

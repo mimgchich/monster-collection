@@ -14,6 +14,10 @@ import {
   TAP_STEP_M,
   movementVectorFromKeys,
   stepPosition,
+  bboxFor,
+  nearestImage,
+  shouldRefreshStreet,
+  MAPILLARY_BBOX_MAX_SPAN_DEG,
 } from './game.js';
 
 let failed = 0;
@@ -102,6 +106,35 @@ assert(eastStep.lng > baseLng, '往東經度增加');
 const tapNorth = stepPosition(baseLat, baseLng, { nx: 0, ny: 1 }, TAP_STEP_M);
 const tapDist = haversineMeters(baseLat, baseLng, tapNorth.lat, tapNorth.lng);
 assert(tapDist > TAP_STEP_M - 0.5 && tapDist < TAP_STEP_M + 0.5, `點按一步約 ${TAP_STEP_M}m`);
+
+const latT = 25.033964;
+const lonT = 121.564468;
+const bboxSmall = bboxFor(latT, lonT, 0.002);
+const parts = bboxSmall.split(',').map(Number);
+assert(parts.length === 4, 'bbox 四個邊界');
+const [west, south, east, north] = parts;
+assert(Math.abs(west - (lonT - 0.002)) < 1e-9 && Math.abs(east - (lonT + 0.002)) < 1e-9, 'bbox 東西邊');
+assert(Math.abs(south - (latT - 0.002)) < 1e-9 && Math.abs(north - (latT + 0.002)) < 1e-9, 'bbox 南北邊');
+assert(east - west < MAPILLARY_BBOX_MAX_SPAN_DEG && north - south < MAPILLARY_BBOX_MAX_SPAN_DEG, 'bbox 邊長 < 0.01°');
+const bboxLarge = bboxFor(latT, lonT, 0.0045);
+const p2 = bboxLarge.split(',').map(Number);
+assert(p2[2] - p2[0] < MAPILLARY_BBOX_MAX_SPAN_DEG && p2[3] - p2[1] < MAPILLARY_BBOX_MAX_SPAN_DEG, '擴大 bbox 仍 < 0.01°');
+
+const mockImages = [
+  { id: 'a', geometry: { coordinates: [lonT + 0.0001, latT + 0.0001] } },
+  { id: 'b', geometry: { coordinates: [lonT + 0.001, latT] } },
+];
+const near = nearestImage(mockImages, latT, lonT);
+assert(near && near.image.id === 'a', 'nearest 應挑較近者');
+assert(near.distanceM < haversineMeters(latT, lonT, latT + 0.001, lonT), 'nearest 距離合理');
+assert(nearestImage([], latT, lonT) === null, '空陣列 nearest 為 null');
+
+assert(shouldRefreshStreet(null, null, latT, lonT) === true, '無上次點應刷新');
+assert(shouldRefreshStreet(latT, lonT, latT, lonT, 25) === false, '同點不刷新');
+const farLat = latT + 30 / 111320;
+assert(shouldRefreshStreet(latT, lonT, farLat, lonT, 25) === true, '超過 25m 應刷新');
+const nearLat = latT + 0.0001;
+assert(shouldRefreshStreet(latT, lonT, nearLat, lonT, 25) === false, '未達門檻不刷新');
 
 if (failed) {
   console.error(`\n${failed} 項測試失敗`);

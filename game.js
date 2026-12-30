@@ -312,3 +312,65 @@ export function stepPosition(lat, lng, vec, meters) {
     lng: lng + east / (METERS_PER_DEG_LAT * cosLat),
   };
 }
+
+/** Mapillary 搜尋 bbox 邊長上限（度）；實際邊長為 2×deltaDeg */
+export const MAPILLARY_BBOX_MAX_SPAN_DEG = 0.01;
+
+/**
+ * Mapillary API v4 用的 bbox 字串：west,south,east,north
+ * @param {number} lat
+ * @param {number} lon
+ * @param {number} deltaDeg 玩家位置 ±deltaDeg（邊長 2×deltaDeg，須 < 0.01°）
+ * @returns {string}
+ */
+export function bboxFor(lat, lon, deltaDeg) {
+  const west = lon - deltaDeg;
+  const south = lat - deltaDeg;
+  const east = lon + deltaDeg;
+  const north = lat + deltaDeg;
+  return `${west},${south},${east},${north}`;
+}
+
+/**
+ * @typedef {Object} MapillaryImageLike
+ * @property {string} id
+ * @property {{ coordinates: [number, number] }} geometry
+ */
+
+/**
+ * @param {MapillaryImageLike[]} images
+ * @param {number} lat
+ * @param {number} lon
+ * @returns {{ image: MapillaryImageLike, distanceM: number }|null}
+ */
+export function nearestImage(images, lat, lon) {
+  if (!images?.length) return null;
+  let best = null;
+  let bestD = Infinity;
+  for (const img of images) {
+    const coords = img.geometry?.coordinates;
+    if (!coords || coords.length < 2) continue;
+    const imgLon = coords[0];
+    const imgLat = coords[1];
+    const d = haversineMeters(lat, lon, imgLat, imgLon);
+    if (d < bestD) {
+      bestD = d;
+      best = img;
+    }
+  }
+  if (!best) return null;
+  return { image: best, distanceM: bestD };
+}
+
+/**
+ * 街景查詢位置門檻：距上次查詢點超過 minMeters 才應重新查（首次無上次點則 true）
+ * @param {number|null|undefined} lastLat
+ * @param {number|null|undefined} lastLon
+ * @param {number} lat
+ * @param {number} lon
+ * @param {number} [minMeters=25]
+ */
+export function shouldRefreshStreet(lastLat, lastLon, lat, lon, minMeters = 25) {
+  if (lastLat == null || lastLon == null) return true;
+  return haversineMeters(lastLat, lastLon, lat, lon) >= minMeters;
+}
