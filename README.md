@@ -35,10 +35,10 @@
 街景資料來自 **Mapillary API v4**（影像為 **CC BY-SA**，街景面板已標示「街景照片 © Mapillary 貢獻者（CC BY-SA）」）。
 
 1. 到 [Mapillary 開發者後台](https://www.mapillary.com/dashboard/developers) 登入（免費帳號即可，不需信用卡）。
-2. **Register application**，複製 **Client Token**（格式通常為 `MLY|…`）。
+2. **Register application** 後，點 **Access Token** 欄的 View，複製 **Client Token**（格式 `MLY|數字 app id|…`）。不要複製 **Client secret** 欄：它也以 `MLY|` 開頭，Graph API 會接受但回傳空資料。
 3. 在遊戲「🚶 街景逛街」面板貼上並按 **儲存**。Token 只存在本機瀏覽器 `localStorage` 鍵名 **`monster-mapillary-token`**，不會寫進程式碼或上傳到遊戲伺服器。
 4. 可按 **清除** 刪除本機 Token。台灣鄉下路況覆蓋較少；若附近無照片，請換地點或 **✈ 前往** 市區再試。
-5. 街景面板底部有 **診斷列**（小字）：顯示查詢座標、Token 格式是否像 `MLY|`、授權方式（標頭／網址）、HTTP 狀態、各半徑回傳張數與 API 錯誤原文，方便截圖回報問題（不會顯示 Token 內容）。
+5. 街景面板底部有 **診斷列**（小字）：顯示查詢座標、Token 結構（疑似 Client token／疑似 Client secret）、兩種授權嘗試（網址／標頭的 HTTP 與張數）、各半徑回傳張數與 API 錯誤原文，方便截圖回報問題（不會顯示 Token 內容）。
 
 ## 開發者檢查
 
@@ -60,6 +60,6 @@ node --check app.js game.js
 | `game.js` | 遊戲邏輯 |
 | `test-game.mjs` | Node 單元測試 |
 
-版本標記：**街景診斷版（12/31）** · 靜態資源 `?v=20261231-1`
+版本標記：**街景查詢修正版（12/31）** · 靜態資源 `?v=20261231-2`
 
 移動：點按走一步、按住以約 **12 m/s** 連續移動、地圖視角跟隨玩家。街景：移動超過約 **25 公尺** 或停下 **1 秒** 後查詢附近 Mapillary 照片。

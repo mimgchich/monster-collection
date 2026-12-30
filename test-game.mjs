@@ -28,6 +28,8 @@ import {
   imageCoordinates,
   classifyMapillaryToken,
   formatStreetDebug,
+  mapillaryImagesUrl,
+  fetchMapillaryRadiusWithAuthFallback,
 } from './game.js';
 
 let failed = 0;
@@ -216,10 +218,61 @@ const computedNearest = [
 const withComputed = nearestImage(computedNearest, latT, lonT);
 assert(withComputed && withComputed.image.id === 'near', 'nearest 用 computed_geometry');
 
-assert(classifyMapillaryToken('MLY|app|secret').ok === true, 'MLY| 雙 pipe 為 client');
-assert(classifyMapillaryToken('MLY|onlyone').ok === false, 'MLY| 缺 pipe 不為 client');
+assert(classifyMapillaryToken('MLY|123456|abcdef').kind === 'client', 'MLY|數字|secret 為 client');
+assert(classifyMapillaryToken('MLY|123456|abcdef').ok === true, 'client ok');
+assert(classifyMapillaryToken('MLY||abcdef').kind === 'secret_like', 'MLY||secret 疑似 client secret');
+assert(classifyMapillaryToken('MLY|app|secret').kind === 'secret_like', '中段非數字疑似 secret');
+assert(classifyMapillaryToken('MLY|onlyone').kind === 'mly_malformed', 'MLY| 缺段格式異常');
+assert(classifyMapillaryToken('MLY|123|').kind === 'mly_malformed', 'MLY| 缺尾段格式異常');
 assert(classifyMapillaryToken('plain-token').kind === 'non_client', '非 MLY 為 non_client');
 assert(classifyMapillaryToken('').kind === 'empty', '空 token');
+assert(classifyMapillaryToken('MLY|123456|abcdef').appIdLength === 6, '只回 app id 長度');
+
+const queryUrl = new URL(mapillaryImagesUrl({
+  bbox: '2.29,48.85,2.30,48.86', token: 'MLY|123|abc',
+  fields: 'id,computed_geometry', limit: 100, authMode: 'query',
+}));
+assert(queryUrl.origin + queryUrl.pathname === 'https://graph.mapillary.com/images', 'images endpoint');
+assert(queryUrl.searchParams.get('access_token') === 'MLY|123|abc', 'query 授權帶 access_token');
+assert(queryUrl.searchParams.get('bbox') === '2.29,48.85,2.30,48.86', 'bbox west,south,east,north');
+assert(queryUrl.searchParams.get('fields') === 'id,computed_geometry', 'fields');
+assert(queryUrl.searchParams.get('limit') === '100', 'limit');
+assert(!queryUrl.searchParams.has('organization_id'), '不加 organization_id filter');
+const headerUrl = new URL(mapillaryImagesUrl({
+  bbox: '2.29,48.85,2.30,48.86', token: 'MLY|123|abc',
+  fields: 'id', limit: 100, authMode: 'header',
+}));
+assert(!headerUrl.searchParams.has('access_token'), 'header 模式 token 不進網址');
+
+// Mock：標頭 200 空資料、網址有資料（舊版 bug 情境的反向驗證由 query 優先命中）
+const mockImg = { id: 'paris1', computed_geometry: { coordinates: [2.2945, 48.8583] } };
+const queryHits = await fetchMapillaryRadiusWithAuthFallback(['b1'], async (_bbox, mode) =>
+  mode === 'query'
+    ? { ok: true, status: 200, data: [mockImg], apiError: null, authModeUsed: mode }
+    : { ok: true, status: 200, data: [], apiError: null, authModeUsed: mode });
+assert(queryHits.images.length === 1 && queryHits.authMode === 'query', 'query 有資料直接採用');
+assert(queryHits.attempts.length === 1, 'query 命中不需 fallback');
+
+// Mock：query 200 空資料、header 有資料 -> fallback 救回
+const headerHits = await fetchMapillaryRadiusWithAuthFallback(['b1'], async (_bbox, mode) =>
+  mode === 'header'
+    ? { ok: true, status: 200, data: [mockImg], apiError: null, authModeUsed: mode }
+    : { ok: true, status: 200, data: [], apiError: null, authModeUsed: mode });
+assert(headerHits.images.length === 1 && headerHits.authMode === 'header', 'query 空資料 fallback header');
+assert(headerHits.attempts.map((a) => a.authMode).join(',') === 'query,header', '嘗試順序 query->header');
+
+// Mock：query 401、header 有資料
+const auth401 = await fetchMapillaryRadiusWithAuthFallback(['b1'], async (_bbox, mode) =>
+  mode === 'header'
+    ? { ok: true, status: 200, data: [mockImg], apiError: null, authModeUsed: mode }
+    : { ok: false, status: 401, data: [], apiError: 'bad token', authModeUsed: mode });
+assert(auth401.images.length === 1, '401 fallback header');
+
+// Mock：兩種授權皆 200 空資料（疑似 secret 情境）-> 空、嘗試有紀錄、不無限迴圈
+const bothEmpty = await fetchMapillaryRadiusWithAuthFallback(['b1', 'b2'], async (_bbox, mode) =>
+  ({ ok: true, status: 200, data: [], apiError: null, authModeUsed: mode }));
+assert(bothEmpty.images.length === 0 && bothEmpty.attempts.length === 2, '兩種授權皆空只試兩次');
+assert(bothEmpty.attempts.every((a) => a.httpStatus === 200 && a.count === 0), '診斷嘗試 200/0');
 
 const dbgLine = formatStreetDebug({
   lat: latT,
@@ -238,6 +291,20 @@ assert(dbgLine.includes('查詢座標'), '診斷含座標');
 assert(dbgLine.includes('HTTP 200'), '診斷含 HTTP 狀態');
 assert(dbgLine.includes('250m:3'), '診斷含張數');
 assert(dbgLine.includes('授權：標頭'), '診斷含授權方式');
+
+const dbgAttempts = formatStreetDebug({
+  lat: 48.8583, lon: 2.2945, tokenMly: false, tokenKind: 'secret_like', tokenLength: 54,
+  authMode: 'query', httpStatus: 200,
+  radiusCounts: [{ radiusM: 250, count: 0 }, { radiusM: 2000, count: 0 }],
+  authAttempts: [
+    { authMode: 'query', httpStatus: 200, count: 0 },
+    { authMode: 'header', httpStatus: 200, count: 0 },
+  ],
+  apiErrorMessage: null,
+});
+assert(dbgAttempts.includes('疑似 Client secret'), '診斷顯示疑似 secret');
+assert(dbgAttempts.includes('網址:200/0') && dbgAttempts.includes('標頭:200/0'), '診斷顯示兩種授權嘗試');
+assert(!dbgAttempts.includes('abcdef'), '診斷不含 token 內容');
 
 const dbgErr = formatStreetDebug({
   lat: 48.8584,

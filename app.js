@@ -23,19 +23,22 @@ import {
   streetApplyResultAllowed,
   classifyMapillaryToken,
   formatStreetDebug,
-} from './game.js?v=20261231-1';
+  mapillaryImagesUrl,
+  fetchMapillaryRadiusWithAuthFallback,
+} from './game.js?v=20261231-2';
 
 const STORAGE_KEY = 'monster-satellite-v1';
 const MAPILLARY_TOKEN_KEY = 'monster-mapillary-token';
-const ASSET_V = '20261231-1';
-const VERSION_LABEL = '街景診斷版（12/31）';
+const ASSET_V = '20261231-2';
+const VERSION_LABEL = '街景查詢修正版（12/31）';
 const STREET_REFRESH_M = 25;
 const MAPILLARY_FETCH_LIMIT = '100';
-const MAPILLARY_API = 'https://graph.mapillary.com/images';
 const MAPILLARY_FIELDS =
   'id,geometry,computed_geometry,captured_at,compass_angle,thumb_1024_url,is_pano';
 const TOKEN_FORMAT_WARN =
-  '這不像 Client Token（應為 MLY| 開頭），請複製 Access Token 的 View，不要貼 Client secret';
+  '這不像 Client Token（應為 MLY|數字|…），請複製 Access Token 欄的 View，不要貼 Client secret';
+const TOKEN_SECRET_WARN =
+  '這疑似 Client secret（也以 MLY| 開頭，但 Graph API 會回空資料）。請到 Mapillary dashboard → Developers，點 Access Token 欄的 View，複製 Client Token（MLY|數字|…）貼上，不要貼 Client secret 欄。';
 const DEFAULT_CENTER = [25.033964, 121.564468];
 
 const ESRI_IMG =
@@ -158,7 +161,7 @@ function formatCompassAngle(deg) {
 
 function mapillaryErrorMessage(errBody, status) {
   if (status === 401 || status === 403) {
-    return 'Token 無效或未授權：請到 Mapillary 開發者後台確認 Client Token（MLY| 開頭）已勾選 READ 權限、完整複製後貼上並儲存。';
+    return 'Token 無效或未授權：請到 Mapillary 開發者後台，點 Access Token 欄 View 複製 Client Token（MLY|數字|…，不是 Client secret），確認 READ 權限後完整貼上並儲存。';
   }
   if (typeof errBody?.error?.message === 'string') {
     const msg = errBody.error.message;
@@ -184,15 +187,17 @@ function mapillaryErrorMessage(errBody, status) {
  * @returns {Promise<MapillaryBboxResult>}
  */
 async function fetchMapillaryImagesInBboxString(bbox, token, authMode) {
-  const url = new URL(MAPILLARY_API);
-  if (authMode === 'query') url.searchParams.set('access_token', token);
-  url.searchParams.set('fields', MAPILLARY_FIELDS);
-  url.searchParams.set('bbox', bbox);
-  url.searchParams.set('limit', MAPILLARY_FETCH_LIMIT);
+  const url = mapillaryImagesUrl({
+    bbox,
+    token,
+    fields: MAPILLARY_FIELDS,
+    limit: MAPILLARY_FETCH_LIMIT,
+    authMode,
+  });
   /** @type {Record<string, string>} */
   const headers = { Accept: 'application/json' };
   if (authMode === 'header') headers.Authorization = `OAuth ${token}`;
-  const res = await fetch(url.toString(), { headers });
+  const res = await fetch(url, { headers });
   let body = null;
   try {
     body = await res.json();
@@ -211,66 +216,6 @@ async function fetchMapillaryImagesInBboxString(bbox, token, authMode) {
 }
 
 /**
- * @param {string} bbox
- * @param {string} token
- * @param {MapillaryAuthMode|null} knownAuth
- * @returns {Promise<MapillaryBboxResult>}
- */
-async function fetchMapillaryBboxWithAuth(bbox, token, knownAuth) {
-  if (knownAuth) {
-    return fetchMapillaryImagesInBboxString(bbox, token, knownAuth);
-  }
-  const headerTry = await fetchMapillaryImagesInBboxString(bbox, token, 'header');
-  if (headerTry.status === 401 || headerTry.status === 403) {
-    const queryTry = await fetchMapillaryImagesInBboxString(bbox, token, 'query');
-    return queryTry;
-  }
-  return headerTry;
-}
-
-/**
- * @param {string[]} bboxes
- * @param {string} token
- * @param {MapillaryAuthMode|null} knownAuth
- */
-async function fetchMapillaryTiles(bboxes, token, knownAuth) {
-  /** @type {MapillaryAuthMode|null} */
-  let auth = knownAuth;
-  /** @type {MapillaryBboxResult[]} */
-  const results = [];
-  if (!bboxes.length) return { results, auth };
-
-  const safeFetch = async (bbox, mode) => {
-    try {
-      return await fetchMapillaryBboxWithAuth(bbox, token, mode);
-    } catch {
-      return {
-        ok: false,
-        status: 0,
-        data: [],
-        apiError: null,
-        authModeUsed: auth ?? 'header',
-      };
-    }
-  };
-
-  if (!auth) {
-    const first = await safeFetch(bboxes[0], null);
-    auth = first.authModeUsed;
-    results.push(first);
-    const rest = bboxes.slice(1);
-    if (rest.length) {
-      const restResults = await Promise.all(rest.map((bbox) => safeFetch(bbox, auth)));
-      results.push(...restResults);
-    }
-  } else {
-    const all = await Promise.all(bboxes.map((bbox) => safeFetch(bbox, auth)));
-    results.push(...all);
-  }
-  return { results, auth };
-}
-
-/**
  * @returns {Promise<{ images: object[], searchedRadiusM: number, debug: object }>}
  */
 async function fetchMapillaryImagesNear(lat, lon, token) {
@@ -281,46 +226,57 @@ async function fetchMapillaryImagesNear(lat, lon, token) {
   let apiErrorMessage = /** @type {string|null} */ (null);
   /** @type {Array<{ radiusM: number, count: number }>} */
   const radiusCounts = [];
+  /** @type {Map<string, { authMode: string, httpStatus: number, count: number }>} */
+  const attemptTotals = new Map();
   let anyTileOk = false;
+
+  const recordAttempts = (attempts) => {
+    for (const attempt of attempts) {
+      const prev = attemptTotals.get(attempt.authMode);
+      attemptTotals.set(attempt.authMode, {
+        authMode: attempt.authMode,
+        httpStatus: attempt.httpStatus,
+        count: (prev?.count ?? 0) + attempt.count,
+      });
+    }
+  };
 
   for (const radiusM of MAPILLARY_SEARCH_RADIUS_STEPS_M) {
     lastRadius = radiusM;
     const bboxes = tileBboxesForRadius(lat, lon, radiusM);
-    const { results: tileResults, auth } = await fetchMapillaryTiles(bboxes, token, resolvedAuth);
-    if (auth) resolvedAuth = auth;
+    const { images, authMode, attempts, results: tileResults } =
+      await fetchMapillaryRadiusWithAuthFallback(
+        bboxes,
+        (bbox, mode) => fetchMapillaryImagesInBboxString(bbox, token, mode),
+        resolvedAuth,
+      );
+    recordAttempts(attempts);
 
     const okTiles = tileResults.filter((r) => r.ok);
     const failTiles = tileResults.filter((r) => !r.ok);
     if (okTiles.length) anyTileOk = true;
     if (failTiles.length) {
-      lastHttpStatus = failTiles[failTiles.length - 1].status;
       const err = failTiles.map((r) => r.apiError).find(Boolean);
       if (err) apiErrorMessage = err;
     }
-    if (okTiles.length) {
-      lastHttpStatus = okTiles[okTiles.length - 1].status;
-    }
-
-    const batches = tileResults.map((r) => (r.ok ? r.data : []));
-    const images = dedupeMapillaryImages(batches.flat());
+    lastHttpStatus = attempts[attempts.length - 1]?.httpStatus ?? lastHttpStatus;
     radiusCounts.push({ radiusM, count: images.length });
     if (images.length) {
+      resolvedAuth = authMode;
       return {
         images,
         searchedRadiusM: radiusM,
-        debug: buildStreetDebugPayload(lat, lon, token, resolvedAuth, lastHttpStatus, radiusCounts, apiErrorMessage),
+        debug: buildStreetDebugPayload(
+          lat, lon, token, resolvedAuth, lastHttpStatus, radiusCounts, apiErrorMessage,
+          [...attemptTotals.values()],
+        ),
       };
     }
   }
 
   const debug = buildStreetDebugPayload(
-    lat,
-    lon,
-    token,
-    resolvedAuth,
-    lastHttpStatus,
-    radiusCounts,
-    apiErrorMessage,
+    lat, lon, token, resolvedAuth, lastHttpStatus, radiusCounts, apiErrorMessage,
+    [...attemptTotals.values()],
   );
 
   if (!anyTileOk) {
@@ -332,17 +288,19 @@ async function fetchMapillaryImagesNear(lat, lon, token) {
   return { images: [], searchedRadiusM: lastRadius, debug };
 }
 
-function buildStreetDebugPayload(lat, lon, token, authMode, httpStatus, radiusCounts, apiErrorMessage) {
+function buildStreetDebugPayload(lat, lon, token, authMode, httpStatus, radiusCounts, apiErrorMessage, authAttempts = []) {
   const cls = classifyMapillaryToken(token);
   return {
     lat,
     lon,
     tokenMly: cls.kind === 'client',
+    tokenKind: cls.kind,
     tokenLength: token.length,
     authMode,
     httpStatus,
     radiusCounts,
     apiErrorMessage,
+    authAttempts,
   };
 }
 
@@ -498,7 +456,7 @@ function syncMapillaryTokenUi() {
   if (warn) {
     const cls = classifyMapillaryToken(token);
     const show = Boolean(token) && !cls.ok;
-    warn.textContent = show ? TOKEN_FORMAT_WARN : '';
+    warn.textContent = show ? (cls.kind === 'secret_like' ? TOKEN_SECRET_WARN : TOKEN_FORMAT_WARN) : '';
     warn.classList.toggle('hidden', !show);
   }
 }

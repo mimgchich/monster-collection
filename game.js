@@ -429,42 +429,113 @@ export function imageCoordinates(img) {
 }
 
 /**
+ * Mapillary token 分類。Client token 為 MLY|<數字 app id>|<secret>；
+ * Client secret 也可能以 MLY| 開頭（例如 MLY||<secret>），Graph API 會接受但回空資料。
+ * 只回傳結構與長度，不回傳內容。
  * @param {string|null|undefined} token
- * @returns {{ ok: boolean, kind: 'empty'|'client'|'non_client'|'mly_malformed' }}
+ * @returns {{ ok: boolean, kind: 'empty'|'client'|'secret_like'|'non_client'|'mly_malformed', appIdLength: number, secretLength: number }}
  */
 export function classifyMapillaryToken(token) {
   const t = (typeof token === 'string' ? token : '').trim();
-  if (!t) return { ok: false, kind: 'empty' };
-  if (t.startsWith('MLY|')) {
-    const pipeCount = (t.match(/\|/g) || []).length;
-    if (pipeCount >= 2) return { ok: true, kind: 'client' };
-    return { ok: false, kind: 'mly_malformed' };
+  if (!t) return { ok: false, kind: 'empty', appIdLength: 0, secretLength: 0 };
+  if (!t.startsWith('MLY|')) {
+    return { ok: false, kind: 'non_client', appIdLength: 0, secretLength: 0 };
   }
-  return { ok: false, kind: 'non_client' };
+  const parts = t.split('|');
+  if (parts.length !== 3 || !parts[2]) {
+    return {
+      ok: false,
+      kind: 'mly_malformed',
+      appIdLength: parts[1]?.length ?? 0,
+      secretLength: parts[2]?.length ?? 0,
+    };
+  }
+  const appIdLength = parts[1].length;
+  const secretLength = parts[2].length;
+  if (/^\d+$/.test(parts[1])) {
+    return { ok: true, kind: 'client', appIdLength, secretLength };
+  }
+  return { ok: false, kind: 'secret_like', appIdLength, secretLength };
 }
 
 /**
- * 街景查詢診斷列（純文字，供 UI 與測試）
- * @param {{
- *   lat: number,
- *   lon: number,
- *   tokenMly: boolean,
- *   tokenLength: number,
- *   authMode: 'header'|'query'|null,
- *   httpStatus: number|null,
- *   radiusCounts: Array<{ radiusM: number, count: number }>,
- *   apiErrorMessage?: string|null,
- * }} d
- * @returns {string}
+ * 組 Mapillary /images 搜尋 URL（純函式，供測試）。
+ * 官方範例以 access_token 網址參數查詢；header 模式不把 token 放進網址。
+ */
+export function mapillaryImagesUrl({ bbox, token, fields, limit, authMode }) {
+  const url = new URL('https://graph.mapillary.com/images');
+  if (authMode === 'query') url.searchParams.set('access_token', token);
+  url.searchParams.set('fields', fields);
+  url.searchParams.set('bbox', bbox);
+  url.searchParams.set('limit', String(limit));
+  return url.toString();
+}
+
+/**
+ * 單一半徑的 bbox tiles 查詢，含授權 fallback（fetchTile 可注入 mock）。
+ * 先用官方範例的 access_token 網址參數；若 401/403 或 HTTP 200 空資料，
+ * 再用 Authorization 標頭查同一批 tiles，避免「標頭 200 空資料」擋住另一種授權。
+ * @param {string[]} bboxes
+ * @param {(bbox: string, authMode: 'query'|'header') => Promise<{ok:boolean,status:number,data:object[],apiError?:string|null,authModeUsed?:string}>} fetchTile
+ * @param {'query'|'header'|null} [preferredAuth]
+ */
+export async function fetchMapillaryRadiusWithAuthFallback(bboxes, fetchTile, preferredAuth = null) {
+  const modes = preferredAuth ? [preferredAuth] : ['query', 'header'];
+  const attempts = [];
+  let lastResults = [];
+  for (const mode of modes) {
+    const results = await Promise.all(
+      bboxes.map(async (bbox) => {
+        try {
+          return await fetchTile(bbox, mode);
+        } catch {
+          return { ok: false, status: 0, data: [], apiError: null, authModeUsed: mode };
+        }
+      }),
+    );
+    lastResults = results;
+    const images = dedupeMapillaryImages(results.flatMap((r) => (r.ok ? r.data ?? [] : [])));
+    const okResults = results.filter((r) => r.ok);
+    const httpStatus = okResults.length
+      ? okResults[okResults.length - 1].status
+      : results[results.length - 1]?.status ?? 0;
+    attempts.push({ authMode: mode, httpStatus, count: images.length });
+    if (images.length) {
+      return { images, authMode: mode, attempts, results };
+    }
+  }
+  return { images: [], authMode: preferredAuth || 'query', attempts, results: lastResults };
+}
+
+/**
+ * 街景查詢診斷列（純文字，供 UI 與測試；不含 token 內容）
  */
 export function formatStreetDebug(d) {
   const coord = `查詢座標 ${d.lat.toFixed(4)}°, ${d.lon.toFixed(4)}°`;
-  const tok = `Token：MLY|${d.tokenMly ? '是' : '否'}，長度 ${d.tokenLength}`;
-  const auth =
-    d.authMode === 'query' ? '網址' : d.authMode === 'header' ? '標頭' : '—';
-  const http = d.httpStatus != null ? `HTTP ${d.httpStatus}` : 'HTTP —';
+  const kindLabel =
+    d.tokenKind === 'client'
+      ? '疑似 Client token'
+      : d.tokenKind === 'secret_like'
+        ? '疑似 Client secret'
+        : d.tokenKind === 'mly_malformed'
+          ? 'MLY 格式異常'
+          : d.tokenMly
+            ? 'MLY|是'
+            : '非 Client token';
+  const tok = `Token：${kindLabel}，長度 ${d.tokenLength}`;
   const counts = (d.radiusCounts ?? []).map(({ radiusM, count }) => `${radiusM}m:${count}`).join(' ');
-  const parts = [coord, tok, `授權：${auth}`, http, counts];
+  const parts = [coord, tok];
+  if (d.authAttempts?.length) {
+    const attempts = d.authAttempts
+      .map((a) => `${a.authMode === 'query' ? '網址' : '標頭'}:${a.httpStatus}/${a.count}`)
+      .join(' ');
+    parts.push(`授權嘗試 ${attempts}`);
+  } else {
+    const auth = d.authMode === 'query' ? '網址' : d.authMode === 'header' ? '標頭' : '—';
+    const http = d.httpStatus != null ? `HTTP ${d.httpStatus}` : 'HTTP —';
+    parts.push(`授權：${auth}`, http);
+  }
+  if (counts) parts.push(counts);
   if (d.apiErrorMessage) {
     const raw = String(d.apiErrorMessage);
     const msg = raw.length > 200 ? `${raw.slice(0, 200)}…` : raw;
