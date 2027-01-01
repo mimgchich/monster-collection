@@ -34,6 +34,14 @@ import {
   fetchMapillaryRadiusWithAuthFallback,
   MOVE_SPEED_MULTIPLIERS,
   normalizeMoveSpeedMultiplier,
+  manualSpeedKmh,
+  formatSpeedKmh,
+  pickCountyLabel,
+  shouldReverseGeocode,
+  reverseGeocodeMinIntervalElapsed,
+  REVERSE_GEO_MIN_REQUEST_INTERVAL_MS,
+  REVERSE_GEO_NEAR_RADIUS_M,
+  REVERSE_GEO_NEAR_MAX_AGE_MS,
 } from './game.js';
 
 let failed = 0;
@@ -90,6 +98,57 @@ for (const o of offs) {
 assert(CATCH_RADIUS_M === 60, '捕捉半徑 60m');
 
 assert(WALK_SPEED_MPS >= 10, `行走速度應 >= 10 m/s，得到 ${WALK_SPEED_MPS}`);
+
+assert(manualSpeedKmh(1) === 43.2, `1倍 手動速率 ${manualSpeedKmh(1)}`);
+assert(manualSpeedKmh(10) === 432, `10倍 手動速率 ${manualSpeedKmh(10)}`);
+assert(manualSpeedKmh(100) === 4320, `100倍 手動速率 ${manualSpeedKmh(100)}`);
+
+assert(formatSpeedKmh(0) === '速率 0 km/h', '零速率');
+assert(formatSpeedKmh(43.2) === '速率 43.2 km/h', '低於 100 一位小數');
+assert(formatSpeedKmh(99.94) === '速率 99.9 km/h', '99.x 一位小數');
+assert(formatSpeedKmh(100) === '速率 100 km/h', '100 整數');
+assert(formatSpeedKmh(4320) === '速率 4320 km/h', '高倍整數');
+
+assert(
+  pickCountyLabel({ county: '臺北市', city_district: '信義區' }, '') === '臺北市・信義區',
+  '台灣 county + district',
+);
+assert(pickCountyLabel({ city: '臺中市' }, '') === '臺中市', 'city 當縣市');
+assert(
+  pickCountyLabel({ city: 'Paris', state: 'Île-de-France' }, 'Paris, France') === 'Paris, Île-de-France',
+  '國外 city/state',
+);
+assert(pickCountyLabel(null, 'London, Greater London, England') === 'London', '空 address fallback display_name');
+
+const nowGeo = 1_700_000_000_000;
+assert(
+  !shouldReverseGeocode({
+    lastLat: 25.03,
+    lastLng: 121.56,
+    lastAt: nowGeo - 5000,
+    lat: 25.0301,
+    lng: 121.5601,
+    now: nowGeo,
+  }),
+  '近距離短時間不查',
+);
+assert(
+  shouldReverseGeocode({
+    lastLat: 25.03,
+    lastLng: 121.56,
+    lastAt: nowGeo - 5000,
+    lat: 25.08,
+    lng: 121.56,
+    now: nowGeo,
+  }),
+  '遠距離應查',
+);
+assert(
+  !reverseGeocodeMinIntervalElapsed(nowGeo - 500, nowGeo),
+  '請求間隔太短不查',
+);
+assert(reverseGeocodeMinIntervalElapsed(nowGeo - REVERSE_GEO_MIN_REQUEST_INTERVAL_MS, nowGeo), '間隔足夠可查');
+assert(REVERSE_GEO_NEAR_RADIUS_M === 500 && REVERSE_GEO_NEAR_MAX_AGE_MS === 30000, '節流常數');
 assert(TAP_STEP_M > 0, '點按步距應為正數');
 
 const vUp = movementVectorFromKeys(['up']);
@@ -347,10 +406,17 @@ assert(indexHtml.includes('map3d'), 'index.html 含 map3d');
 assert(indexHtml.includes('btnToggle3d'), 'index.html 含 btnToggle3d');
 assert(/maplibre/i.test(indexHtml), 'index.html 含 maplibre');
 assert(appJsSource.includes('pitch: 60'), 'app.js 含 pitch: 60');
-assert(appJsSource.includes('3D全螢幕版（1/1）'), 'app.js 含新版本標記');
-assert(appJsSource.includes("ASSET_V = '20270101-2'"), 'app.js ASSET_V 20270101-2');
-assert(indexHtml.includes('3D全螢幕版（1/1）'), 'index.html 含版本標記');
-assert(indexHtml.includes('20270101-2'), 'index.html 靜態資源 v=20270101-2');
+assert(appJsSource.includes('速率縣市版（1/2）'), 'app.js 含新版本標記');
+assert(appJsSource.includes("ASSET_V = '20270102-1'"), 'app.js ASSET_V 20270102-1');
+assert(indexHtml.includes('速率縣市版（1/2）'), 'index.html 含版本標記');
+assert(indexHtml.includes('20270102-1'), 'index.html 靜態資源 v=20270102-1');
+assert(indexHtml.includes('id="moveHud"') && indexHtml.includes('id="hudSpeed"') && indexHtml.includes('id="hudPlace"'), 'index.html moveHud 元素');
+assert(
+  appJsSource.includes('nominatim.openstreetmap.org/reverse') &&
+    appJsSource.includes('accept-language') &&
+    appJsSource.includes('zh-TW'),
+  'app.js reverse endpoint 與 zh-TW',
+);
 
 const styleCss = readFileSync(new URL('./style.css', import.meta.url), 'utf8');
 assert(styleCss.includes('body.fs-map'), 'style.css 含 fs-map');
@@ -372,6 +438,7 @@ assert(
     styleCss.includes('body.fs-map .nearby-panel {'),
   '全螢幕保留 map-tools／退出、dpad、速度、附近怪獸疊層樣式',
 );
+assert(styleCss.includes('body.fs-map .move-hud'), 'style.css 含 fs-map moveHud');
 assert(appJsSource.includes('退出全螢幕') && indexHtml.includes('btnFullscreen'), '全螢幕退出控制');
 assert(appJsSource.includes('fullscreenApiEngaged'), 'app.js 追蹤 Fullscreen API 是否啟用');
 assert(appJsSource.includes('setMapFullscreenClass'), 'app.js CSS fallback 類別');

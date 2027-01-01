@@ -26,13 +26,21 @@ import {
   mapillaryImagesUrl,
   fetchMapillaryRadiusWithAuthFallback,
   normalizeMoveSpeedMultiplier,
-} from './game.js?v=20270101-2';
+  formatSpeedKmh,
+  manualSpeedKmh,
+  pickCountyLabel,
+  shouldReverseGeocode,
+  reverseGeocodeMinIntervalElapsed,
+  reverseGeocodeApplyAllowed,
+} from './game.js?v=20270102-1';
 
 const STORAGE_KEY = 'monster-satellite-v1';
 const MAPILLARY_TOKEN_KEY = 'monster-mapillary-token';
 const MOVE_SPEED_KEY = 'monster-move-speed-multiplier';
-const ASSET_V = '20270101-2';
-const VERSION_LABEL = '3D全螢幕版（1/1）';
+const ASSET_V = '20270102-1';
+const VERSION_LABEL = '速率縣市版（1/2）';
+const NOMINATIM_REVERSE = 'https://nominatim.openstreetmap.org/reverse';
+const GPS_SPEED_ESTIMATE_MAX_KMH = 300;
 const RESPAWN_TRAVEL_M = 400;
 const OSM_TILE = 'https://tile.openstreetmap.org/{z}/{x}/{y}.png';
 const STREET_REFRESH_M = 25;
@@ -121,6 +129,25 @@ let lastPlayerPosForStreet = { lat: DEFAULT_CENTER[0], lng: DEFAULT_CENTER[1] };
 let streetStopTimer = /** @type {ReturnType<typeof setTimeout>|null} */ (null);
 let streetWasMoving = false;
 
+let reverseGeocodeSeq = 0;
+let reverseGeocodeInFlight = false;
+/** @type {{ lat: number, lng: number, force?: boolean, seq: number }|null} */
+let reverseGeocodePending = null;
+let lastReverseQueryLat = /** @type {number|null} */ (null);
+let lastReverseQueryLng = /** @type {number|null} */ (null);
+let lastReverseQueryAt = /** @type {number|null} */ (null);
+let lastReverseRequestAt = /** @type {number|null} */ (null);
+let lastReverseSuccessLabel = '';
+let reversePlaceEverSucceeded = false;
+let reverseStopTimer = /** @type {ReturnType<typeof setTimeout>|null} */ (null);
+let reversePeriodicTimer = /** @type {ReturnType<typeof setInterval>|null} */ (null);
+let reverseHighSpeedActive = false;
+
+let lastHudSpeedText = '';
+let tapSpeedTimer = /** @type {ReturnType<typeof setTimeout>|null} */ (null);
+/** @type {{ lat: number, lng: number, at: number }|null} */
+let lastGpsForSpeed = null;
+
 const defaultSave = () => ({
   balls: { normal: 30, great: 10 },
   caught: /** @type {Record<string, number>} */ ({}),
@@ -181,6 +208,9 @@ function setMoveSpeedMultiplier(value) {
   moveSpeedMultiplier = normalizeMoveSpeedMultiplier(value);
   saveMoveSpeedMultiplier(moveSpeedMultiplier);
   syncSpeedButtons();
+  if (!gpsMode && keysDown.size > 0) {
+    updateHudSpeed(manualSpeedKmh(moveSpeedMultiplier));
+  }
 }
 
 function checkMaybeRespawnByDistance() {
@@ -192,6 +222,226 @@ let gameState = loadSave();
 
 function $(id) {
   return document.getElementById(id);
+}
+
+/**
+ * @param {number} kmh
+ */
+function updateHudSpeed(kmh) {
+  const text = formatSpeedKmh(kmh);
+  if (text === lastHudSpeedText) return;
+  lastHudSpeedText = text;
+  const el = $('hudSpeed');
+  if (el) el.textContent = text;
+}
+
+/**
+ * @param {string} text
+ * @param {{ allowEmpty?: boolean }} [opts]
+ */
+function updateHudPlace(text, opts = {}) {
+  const t = text?.trim() ?? '';
+  if (!t && !opts.allowEmpty) return;
+  const el = $('hudPlace');
+  if (el) el.textContent = t;
+}
+
+function clearTapSpeedTimer() {
+  if (tapSpeedTimer != null) {
+    clearTimeout(tapSpeedTimer);
+    tapSpeedTimer = null;
+  }
+}
+
+function refreshManualHudSpeed() {
+  if (gpsMode) return;
+  if (keysDown.size > 0) {
+    updateHudSpeed(manualSpeedKmh(moveSpeedMultiplier));
+    clearTapSpeedTimer();
+    return;
+  }
+  updateHudSpeed(0);
+}
+
+function showTapStepSpeedBrief() {
+  if (gpsMode) return;
+  updateHudSpeed(manualSpeedKmh(moveSpeedMultiplier));
+  clearTapSpeedTimer();
+  tapSpeedTimer = setTimeout(() => {
+    tapSpeedTimer = null;
+    if (!gpsMode && keysDown.size === 0) updateHudSpeed(0);
+  }, 800);
+}
+
+/**
+ * @param {number} speedMps
+ * @param {number} lat
+ * @param {number} lng
+ */
+function computeGpsSpeedKmh(speedMps, lat, lng) {
+  const now = Date.now();
+  if (typeof speedMps === 'number' && Number.isFinite(speedMps) && speedMps >= 0) {
+    lastGpsForSpeed = { lat, lng, at: now };
+    return speedMps * 3.6;
+  }
+  if (lastGpsForSpeed) {
+    const dtMs = now - lastGpsForSpeed.at;
+    if (dtMs > 500) {
+      const dist = haversineMeters(lastGpsForSpeed.lat, lastGpsForSpeed.lng, lat, lng);
+      const dt = dtMs / 1000;
+      const mps = dist / dt;
+      let kmh = mps * 3.6;
+      if (kmh > GPS_SPEED_ESTIMATE_MAX_KMH) kmh = 0;
+      lastGpsForSpeed = { lat, lng, at: now };
+      return kmh;
+    }
+  }
+  lastGpsForSpeed = { lat, lng, at: now };
+  return 0;
+}
+
+function clearReverseStopTimer() {
+  if (reverseStopTimer != null) {
+    clearTimeout(reverseStopTimer);
+    reverseStopTimer = null;
+  }
+}
+
+function clearReversePeriodicTimer() {
+  if (reversePeriodicTimer != null) {
+    clearInterval(reversePeriodicTimer);
+    reversePeriodicTimer = null;
+  }
+}
+
+function isManualHighSpeedMoving() {
+  return !gpsMode && moveSpeedMultiplier >= 100 && keysDown.size > 0;
+}
+
+function pumpReverseGeocodeQueue() {
+  if (reverseGeocodeInFlight || !reverseGeocodePending) return;
+  const now = Date.now();
+  if (!reverseGeocodePending.force && !reverseGeocodeMinIntervalElapsed(lastReverseRequestAt, now)) {
+    return;
+  }
+  reverseGeocodeInFlight = true;
+  const { lat, lng, force, seq } = reverseGeocodePending;
+  reverseGeocodePending = null;
+  lastReverseRequestAt = now;
+
+  const url = new URL(NOMINATIM_REVERSE);
+  url.searchParams.set('format', 'jsonv2');
+  url.searchParams.set('lat', String(lat));
+  url.searchParams.set('lon', String(lng));
+  url.searchParams.set('zoom', '10');
+  url.searchParams.set('addressdetails', '1');
+  url.searchParams.set('accept-language', 'zh-TW');
+
+  fetch(url, {
+    headers: {
+      Accept: 'application/json',
+      'User-Agent': 'MonsterSatelliteGame/1.0 (educational; GitHub Pages)',
+    },
+  })
+    .then(async (res) => {
+      if (!reverseGeocodeApplyAllowed(seq, reverseGeocodeSeq)) return;
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = await res.json();
+      if (!reverseGeocodeApplyAllowed(seq, reverseGeocodeSeq)) return;
+      const label = pickCountyLabel(data.address, data.display_name);
+      if (label) {
+        lastReverseSuccessLabel = label;
+        reversePlaceEverSucceeded = true;
+        updateHudPlace(label);
+      } else if (!reversePlaceEverSucceeded) {
+        updateHudPlace('縣市未知');
+      }
+      lastReverseQueryLat = lat;
+      lastReverseQueryLng = lng;
+      lastReverseQueryAt = Date.now();
+    })
+    .catch(() => {
+      if (!reverseGeocodeApplyAllowed(seq, reverseGeocodeSeq)) return;
+      if (reversePlaceEverSucceeded && lastReverseSuccessLabel) {
+        updateHudPlace(lastReverseSuccessLabel);
+      } else {
+        updateHudPlace('縣市未知');
+      }
+    })
+    .finally(() => {
+      reverseGeocodeInFlight = false;
+      pumpReverseGeocodeQueue();
+    });
+}
+
+/**
+ * @param {number} lat
+ * @param {number} lng
+ * @param {{ force?: boolean }} [opts]
+ */
+function requestReverseGeocode(lat, lng, opts = {}) {
+  const force = Boolean(opts.force);
+  const now = Date.now();
+  if (!force && !shouldReverseGeocode({
+    lastLat: lastReverseQueryLat,
+    lastLng: lastReverseQueryLng,
+    lastAt: lastReverseQueryAt,
+    lat,
+    lng,
+    now,
+  })) {
+    return;
+  }
+  reverseGeocodeSeq += 1;
+  const seq = reverseGeocodeSeq;
+  if (!reversePlaceEverSucceeded) {
+    updateHudPlace('縣市查詢中…');
+  }
+  reverseGeocodePending = { lat, lng, force, seq };
+  pumpReverseGeocodeQueue();
+}
+
+function scheduleReverseGeocodeStop() {
+  clearReverseStopTimer();
+  reverseStopTimer = setTimeout(() => {
+    reverseStopTimer = null;
+    requestReverseGeocode(playerLat, playerLng, { force: true });
+  }, 1000);
+}
+
+function onManualHighSpeedGeocodeState() {
+  const high = isManualHighSpeedMoving();
+  if (high && !reverseHighSpeedActive) {
+    reverseHighSpeedActive = true;
+    clearReverseStopTimer();
+    clearReversePeriodicTimer();
+    reversePeriodicTimer = setInterval(() => {
+      if (!isManualHighSpeedMoving()) {
+        clearReversePeriodicTimer();
+        reverseHighSpeedActive = false;
+        scheduleReverseGeocodeStop();
+        return;
+      }
+      requestReverseGeocode(playerLat, playerLng);
+    }, 5000);
+  } else if (!high && reverseHighSpeedActive) {
+    reverseHighSpeedActive = false;
+    clearReversePeriodicTimer();
+    scheduleReverseGeocodeStop();
+  }
+}
+
+function onPlayerPositionChangedForGeocode() {
+  if (isManualHighSpeedMoving()) {
+    onManualHighSpeedGeocodeState();
+    return;
+  }
+  if (reverseHighSpeedActive) {
+    reverseHighSpeedActive = false;
+    clearReversePeriodicTimer();
+  }
+  clearReverseStopTimer();
+  requestReverseGeocode(playerLat, playerLng);
 }
 
 function setStatus(el, msg) {
@@ -934,7 +1184,9 @@ function applyTapStep() {
   checkMaybeRespawnByDistance();
   renderNearbyList();
   lastNearbyListRender = performance.now();
+  showTapStepSpeedBrief();
   onPlayerPositionChangedForStreet();
+  onPlayerPositionChangedForGeocode();
 }
 
 function clearMovementInput() {
@@ -1235,8 +1487,10 @@ function stopGps() {
     gpsWatchId = null;
   }
   gpsMode = false;
+  lastGpsForSpeed = null;
   const btn = $('btnGps');
   if (btn) btn.textContent = '用我的位置';
+  refreshManualHudSpeed();
 }
 
 function startGps() {
@@ -1246,6 +1500,7 @@ function startGps() {
   }
   setStatus('gpsStatus', '正在取得 GPS…請允許定位權限。');
   gpsMode = true;
+  lastGpsForSpeed = null;
   $('btnGps').textContent = 'GPS 跟隨中';
   clearMovementInput();
 
@@ -1260,6 +1515,8 @@ function startGps() {
       if (longitude < prevLng - 1e-7) facingLeft = true;
       else if (longitude > prevLng + 1e-7) facingLeft = false;
       isWalking = pos.coords.speed != null && pos.coords.speed > 0.3;
+      const gpsKmh = computeGpsSpeedKmh(pos.coords.speed, latitude, longitude);
+      updateHudSpeed(gpsKmh);
       updatePlayerMarker();
       map.panTo([displayLat, displayLng], { animate: true, duration: 0.35 });
       followMap3d(true);
@@ -1267,6 +1524,7 @@ function startGps() {
       checkMaybeRespawnByDistance();
       renderNearbyList();
       onPlayerPositionChangedForStreet();
+      onPlayerPositionChangedForGeocode();
     },
     (err) => {
       const hints = {
@@ -1285,6 +1543,7 @@ function onManualControl() {
   if (gpsMode) {
     stopGps();
     setStatus('gpsStatus', '已切換為手動行走（方向鍵 / WASD）。');
+    refreshManualHudSpeed();
   }
 }
 
@@ -1299,6 +1558,8 @@ function gameLoop(ts) {
       isWalking = true;
       if (vec.nx < 0) facingLeft = true;
       if (vec.nx > 0) facingLeft = false;
+      updateHudSpeed(manualSpeedKmh(moveSpeedMultiplier));
+      clearTapSpeedTimer();
       const prevLat = playerLat;
       const prevLng = playerLng;
       const next = stepPosition(playerLat, playerLng, vec, WALK_SPEED_MPS * moveSpeedMultiplier * dt);
@@ -1317,6 +1578,7 @@ function gameLoop(ts) {
       followMap3d(false);
       if (playerLat !== prevLat || playerLng !== prevLng) {
         onPlayerPositionChangedForStreet();
+        onPlayerPositionChangedForGeocode();
         checkMaybeRespawnByDistance();
       }
       if (ts - lastNearbyListRender >= 400) {
@@ -1329,6 +1591,7 @@ function gameLoop(ts) {
       }
     } else {
       isWalking = false;
+      if (tapSpeedTimer == null) updateHudSpeed(0);
       const smooth = 1 - Math.exp(-12 * dt);
       displayLat += (playerLat - displayLat) * smooth;
       displayLng += (playerLng - displayLng) * smooth;
@@ -1338,6 +1601,11 @@ function gameLoop(ts) {
       if (streetViewOn && streetWasMoving) {
         streetWasMoving = false;
         scheduleStreetStopRefresh();
+      }
+      if (reverseHighSpeedActive || reversePeriodicTimer) {
+        reverseHighSpeedActive = false;
+        clearReversePeriodicTimer();
+        scheduleReverseGeocodeStop();
       }
     }
   } else {
@@ -1375,10 +1643,19 @@ function bindKeys() {
   window.addEventListener('keyup', (e) => {
     const d = mapDir(e.code);
     if (d) keysDown.delete(d);
+    if (!gpsMode && keysDown.size === 0) {
+      if (tapSpeedTimer == null) updateHudSpeed(0);
+      if (reverseHighSpeedActive) {
+        reverseHighSpeedActive = false;
+        clearReversePeriodicTimer();
+        scheduleReverseGeocodeStop();
+      }
+    }
   });
   window.addEventListener('blur', () => {
     clearMovementInput();
     isWalking = false;
+    if (!gpsMode) updateHudSpeed(0);
   });
 
   document.querySelectorAll('.dpad-btn').forEach((btn) => {
@@ -1523,6 +1800,7 @@ function animateFlyTo(targetLat, targetLng) {
       lastPlayerPosForStreet = { lat: playerLat, lng: playerLng };
       if (streetViewOn) requestStreetRefresh(playerLat, playerLng, { force: true });
       else onPlayerPositionChangedForStreet();
+      requestReverseGeocode(playerLat, playerLng, { force: true });
       scheduleStreetStopRefresh();
       resolve();
     }
@@ -1660,6 +1938,7 @@ function init() {
   bindKeys();
   bindUi();
   respawnNearby(true);
+  requestReverseGeocode(playerLat, playerLng, { force: true });
   animId = requestAnimationFrame(gameLoop);
 
   setInterval(() => {

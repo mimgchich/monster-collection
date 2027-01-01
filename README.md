@@ -60,8 +60,10 @@ node --check app.js game.js
 | `game.js` | 遊戲邏輯 |
 | `test-game.mjs` | Node 單元測試 |
 
-版本標記：**3D全螢幕版（1/1）** · 靜態資源 `?v=20270101-2`
+版本標記：**速率縣市版（1/2）** · 靜態資源 `?v=20270102-1`
 
 3D 地圖可進入沉浸式全螢幕（`Fullscreen API` 鎖定 `#viewMap`，不支援時以 `body.fs-map` CSS 填滿 `100dvh`）。全螢幕時保留方向鍵、速度與附近怪獸疊層，右上角 **退出全螢幕**。
+
+地圖上方 **移動 HUD**（`#moveHud`）顯示 **速率（km/h）** 與 **目前縣市**：手動行走依移動倍率換算；GPS 模式優先使用定位回報速度（m/s），否則以連續座標估算。縣市由 [Nominatim reverse](https://nominatim.openstreetmap.org/) 查詢（`accept-language=zh-TW`），並依距離與時間節流，遵守使用政策。
 
 移動：點按走一步、按住以約 **12 m/s**（可乘倍率）連續移動、地圖視角跟隨玩家。街景：移動超過約 **25 公尺** 或停下 **1 秒** 後查詢附近 Mapillary 照片。

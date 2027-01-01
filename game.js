@@ -596,3 +596,118 @@ export function shouldRefreshStreet(lastLat, lastLon, lat, lon, minMeters = 25, 
   if (lastLat == null || lastLon == null) return true;
   return haversineMeters(lastLat, lastLon, lat, lon) >= minMeters;
 }
+
+/** Nominatim reverse 查詢：同位置半徑（公尺）內視為未移動 */
+export const REVERSE_GEO_SAME_POINT_M = 3;
+
+/** 移動未達此距離且未逾時則不重新查縣市 */
+export const REVERSE_GEO_NEAR_RADIUS_M = 500;
+
+/** 與 REVERSE_GEO_NEAR_RADIUS_M 配對的最短間隔（毫秒） */
+export const REVERSE_GEO_NEAR_MAX_AGE_MS = 30000;
+
+/** 兩次 Nominatim 請求最小間隔（毫秒） */
+export const REVERSE_GEO_MIN_REQUEST_INTERVAL_MS = 1100;
+
+/**
+ * @param {number} multiplier
+ * @returns {number} 手動按住移動的 km/h
+ */
+export function manualSpeedKmh(multiplier) {
+  return WALK_SPEED_MPS * normalizeMoveSpeedMultiplier(multiplier) * 3.6;
+}
+
+/**
+ * @param {number} kmh
+ * @returns {string} 例如「速率 43.2 km/h」
+ */
+export function formatSpeedKmh(kmh) {
+  if (!Number.isFinite(kmh) || kmh <= 0) return '速率 0 km/h';
+  if (kmh < 100) return `速率 ${kmh.toFixed(1)} km/h`;
+  return `速率 ${Math.round(kmh)} km/h`;
+}
+
+const REVERSE_MAIN_KEYS = ['county', 'city', 'state', 'town', 'municipality', 'city_district', 'district'];
+const REVERSE_DISTRICT_KEYS = ['town', 'city_district', 'district', 'suburb'];
+
+/**
+ * 從 Nominatim address 組縣市標籤（繁中語境）
+ * @param {Record<string, string>|null|undefined} address
+ * @param {string|null|undefined} displayName
+ * @returns {string}
+ */
+export function pickCountyLabel(address, displayName) {
+  const addr = address && typeof address === 'object' ? address : null;
+  if (!addr) {
+    if (displayName) return String(displayName).split(',')[0].trim();
+    return '';
+  }
+
+  let main = '';
+  for (const k of REVERSE_MAIN_KEYS) {
+    const v = addr[k];
+    if (typeof v === 'string' && v.trim()) {
+      main = v.trim();
+      break;
+    }
+  }
+
+  let district = '';
+  for (const k of REVERSE_DISTRICT_KEYS) {
+    const v = addr[k];
+    if (typeof v === 'string' && v.trim()) {
+      const d = v.trim();
+      if (d !== main) {
+        district = d;
+        break;
+      }
+    }
+  }
+
+  if (main && district) return `${main}・${district}`;
+  if (main) {
+    const stateOnly = typeof addr.state === 'string' ? addr.state.trim() : '';
+    if (stateOnly && stateOnly !== main) return `${main}, ${stateOnly}`;
+    return main;
+  }
+
+  const city = typeof addr.city === 'string' ? addr.city.trim() : '';
+  const state = typeof addr.state === 'string' ? addr.state.trim() : '';
+  if (city && state && city !== state) return `${city}, ${state}`;
+  if (city) return city;
+  if (state) return state;
+  if (displayName) return String(displayName).split(',')[0].trim();
+  return '';
+}
+
+/**
+ * 是否應對新座標發起 reverse geocode（不含請求間隔；間隔見 reverseGeocodeMinIntervalElapsed）
+ * @param {{ lastLat?: number|null, lastLng?: number|null, lastAt?: number|null, lat: number, lng: number, now: number }} p
+ */
+export function shouldReverseGeocode(p) {
+  const { lastLat, lastLng, lastAt, lat, lng, now } = p;
+  if (lastLat == null || lastLng == null || lastAt == null) return true;
+  const dist = haversineMeters(lastLat, lastLng, lat, lng);
+  if (dist < REVERSE_GEO_SAME_POINT_M) return false;
+  const age = now - lastAt;
+  if (dist < REVERSE_GEO_NEAR_RADIUS_M && age < REVERSE_GEO_NEAR_MAX_AGE_MS) return false;
+  return true;
+}
+
+/**
+ * @param {number|null|undefined} lastRequestAt
+ * @param {number} now
+ */
+export function reverseGeocodeMinIntervalElapsed(lastRequestAt, now) {
+  if (lastRequestAt == null) return true;
+  return now - lastRequestAt >= REVERSE_GEO_MIN_REQUEST_INTERVAL_MS;
+}
+
+/**
+ * reverse geocode 回應是否仍對應本次請求序
+ * @param {number} fetchSeq
+ * @param {number} latestSeq
+ */
+export function reverseGeocodeApplyAllowed(fetchSeq, latestSeq) {
+  return fetchSeq === latestSeq;
+}
