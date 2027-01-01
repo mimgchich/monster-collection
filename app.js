@@ -25,12 +25,13 @@ import {
   formatStreetDebug,
   mapillaryImagesUrl,
   fetchMapillaryRadiusWithAuthFallback,
-} from './game.js?v=20261231-2';
+} from './game.js?v=20261231-3';
 
 const STORAGE_KEY = 'monster-satellite-v1';
 const MAPILLARY_TOKEN_KEY = 'monster-mapillary-token';
-const ASSET_V = '20261231-2';
-const VERSION_LABEL = '街景查詢修正版（12/31）';
+const ASSET_V = '20261231-3';
+const VERSION_LABEL = '3D傾斜版（12/31）';
+const OSM_TILE = 'https://tile.openstreetmap.org/{z}/{x}/{y}.png';
 const STREET_REFRESH_M = 25;
 const MAPILLARY_FETCH_LIMIT = '100';
 const MAPILLARY_FIELDS =
@@ -74,6 +75,17 @@ let playerMarker = null;
 let radiusCircle = null;
 /** @type {L.LayerGroup|null} */
 let monsterLayer = null;
+
+/** @type {import('maplibre-gl').Map|null} */
+let map3d = null;
+let view3d = false;
+let map3dReady = false;
+/** @type {import('maplibre-gl').Marker|null} */
+let playerMarker3d = null;
+/** @type {import('maplibre-gl').Marker[]} */
+let monsterMarkers3d = [];
+let char3dWalking = false;
+let char3dFacingLeft = false;
 
 /** @type {{ instanceId: string, monsterId: string, lat: number, lng: number }[]} */
 let nearbySpawns = [];
@@ -481,7 +493,10 @@ function setStreetViewEnabled(on) {
   } else {
     syncMapillaryTokenUi();
     lastPlayerPosForStreet = { lat: playerLat, lng: playerLng };
-    setTimeout(() => map?.invalidateSize(), 150);
+    setTimeout(() => {
+      map?.invalidateSize();
+      map3d?.resize();
+    }, 150);
     requestStreetRefresh(playerLat, playerLng, { force: true });
   }
 }
@@ -505,8 +520,16 @@ function navTo(view) {
     mapView.classList.add('view-active');
     mapView.classList.remove('hidden');
     document.querySelector('.nav-btn[data-nav="map"]')?.classList.add('nav-active');
-    setTimeout(() => map?.invalidateSize(), 120);
-    if (streetViewOn) setTimeout(() => map?.invalidateSize(), 200);
+    setTimeout(() => {
+      map?.invalidateSize();
+      if (view3d) map3d?.resize();
+    }, 120);
+    if (streetViewOn) {
+      setTimeout(() => {
+        map?.invalidateSize();
+        map3d?.resize();
+      }, 200);
+    }
   } else if (view === 'dex') {
     dexView.classList.add('view-active');
     dexView.classList.remove('hidden');
@@ -527,6 +550,205 @@ function playerIconHtml() {
   return `<div class="${cls}"><div class="avatar"><div class="head"></div><div class="torso"></div><div class="arm arm-l"></div><div class="arm arm-r"></div><div class="leg leg-l"></div><div class="leg leg-r"></div></div></div>`;
 }
 
+function catchRingFeature(lat, lng, radiusM, segments = 64) {
+  const mPerLat = 111320;
+  const mPerLng = 111320 * Math.cos((lat * Math.PI) / 180);
+  const ring = [];
+  for (let i = 0; i <= segments; i += 1) {
+    const theta = (i / segments) * Math.PI * 2;
+    const dNorth = radiusM * Math.cos(theta);
+    const dEast = radiusM * Math.sin(theta);
+    ring.push([lng + dEast / mPerLng, lat + dNorth / mPerLat]);
+  }
+  return {
+    type: 'Feature',
+    geometry: { type: 'Polygon', coordinates: [ring] },
+    properties: {},
+  };
+}
+
+function buildChar3dElement() {
+  const root = document.createElement('div');
+  root.className = 'char3d';
+  root.innerHTML = `
+    <div class="char3d-shadow"></div>
+    <div class="char3d-figure">
+      <div class="char3d-hat"></div>
+      <div class="char3d-head"></div>
+      <div class="char3d-torso"></div>
+      <div class="char3d-arm char3d-arm-l"></div>
+      <div class="char3d-arm char3d-arm-r"></div>
+      <div class="char3d-leg char3d-leg-l"></div>
+      <div class="char3d-leg char3d-leg-r"></div>
+    </div>
+  `;
+  return root;
+}
+
+function syncChar3dClasses(el) {
+  if (!el) return;
+  el.classList.toggle('walking', isWalking);
+  el.classList.toggle('idle', !isWalking);
+  el.classList.toggle('facing-left', facingLeft);
+  el.classList.toggle('facing-right', !facingLeft);
+}
+
+function updateCatchRing3d() {
+  if (!map3dReady) return;
+  const src = map3d.getSource('catch-ring');
+  if (!src) return;
+  src.setData(catchRingFeature(displayLat, displayLng, CATCH_RADIUS_M));
+}
+
+function followMap3d(animate = false) {
+  if (!view3d || !map3d) return;
+  const center = [displayLng, displayLat];
+  const pitch = 60;
+  const bearing = map3d.getBearing();
+  if (animate) map3d.easeTo({ center, pitch, bearing, duration: 350 });
+  else map3d.jumpTo({ center, pitch, bearing });
+}
+
+function syncMap3dBasemap() {
+  if (!map3dReady) return;
+  const sat = map3d.getSource('sat');
+  if (!sat || typeof sat.setTiles !== 'function') return;
+  if (mapMode === 'street') {
+    sat.setTiles([OSM_TILE]);
+    map3d.setLayoutProperty('labels', 'visibility', 'none');
+  } else {
+    sat.setTiles([ESRI_IMG]);
+    map3d.setLayoutProperty('labels', 'visibility', 'visible');
+  }
+}
+
+function renderMonsterMarkers3d() {
+  monsterMarkers3d.forEach((m) => m.remove());
+  monsterMarkers3d = [];
+  if (!map3dReady || !map3d) return;
+  nearbySpawns.forEach((s) => {
+    const mon = getMonsterById(s.monsterId);
+    if (!mon) return;
+    const el = document.createElement('button');
+    el.type = 'button';
+    el.className = 'monster3d';
+    el.setAttribute('aria-label', `捕捉 ${mon.name}`);
+    el.innerHTML = `<span class="monster3d-shadow"></span><span class="monster3d-emoji">${mon.emoji}</span>`;
+    el.addEventListener('click', (e) => {
+      e.stopPropagation();
+      tryOpenCatch(s);
+    });
+    const marker = new maplibregl.Marker({ element: el, anchor: 'bottom' })
+      .setLngLat([s.lng, s.lat])
+      .addTo(map3d);
+    monsterMarkers3d.push(marker);
+  });
+}
+
+function updatePlayerMarker3d() {
+  if (playerMarker3d) {
+    playerMarker3d.setLngLat([displayLng, displayLat]);
+    const el = playerMarker3d.getElement();
+    if (isWalking !== char3dWalking || facingLeft !== char3dFacingLeft) {
+      char3dWalking = isWalking;
+      char3dFacingLeft = facingLeft;
+      syncChar3dClasses(el);
+    }
+  }
+  updateCatchRing3d();
+}
+
+function initMap3d() {
+  if (map3d || typeof maplibregl === 'undefined') return;
+  map3d = new maplibregl.Map({
+    container: 'map3d',
+    style: {
+      version: 8,
+      sources: {
+        sat: {
+          type: 'raster',
+          tiles: [ESRI_IMG],
+          tileSize: 256,
+          attribution: 'Esri',
+        },
+        labels: {
+          type: 'raster',
+          tiles: [ESRI_LABELS],
+          tileSize: 256,
+        },
+      },
+      layers: [
+        { id: 'sat', type: 'raster', source: 'sat' },
+        { id: 'labels', type: 'raster', source: 'labels' },
+      ],
+    },
+    center: [displayLng, displayLat],
+    zoom: 17.5,
+    pitch: 60,
+    bearing: 0,
+    maxPitch: 70,
+    attributionControl: false,
+  });
+
+  map3d.on('load', () => {
+    map3dReady = true;
+    map3d.addSource('catch-ring', {
+      type: 'geojson',
+      data: catchRingFeature(displayLat, displayLng, CATCH_RADIUS_M),
+    });
+    map3d.addLayer({
+      id: 'catch-ring-line',
+      type: 'line',
+      source: 'catch-ring',
+      paint: {
+        'line-color': '#f8fafc',
+        'line-width': 2,
+        'line-opacity': 0.85,
+        'line-dasharray': [2, 2],
+      },
+    });
+    syncMap3dBasemap();
+    const charEl = buildChar3dElement();
+    syncChar3dClasses(charEl);
+    char3dWalking = isWalking;
+    char3dFacingLeft = facingLeft;
+    playerMarker3d = new maplibregl.Marker({ element: charEl, anchor: 'bottom' })
+      .setLngLat([displayLng, displayLat])
+      .addTo(map3d);
+    renderMonsterMarkers3d();
+    updateCatchRing3d();
+    if (view3d) {
+      map3d.resize();
+      followMap3d(false);
+    }
+  });
+}
+
+function toggle3dView() {
+  view3d = !view3d;
+  const view = $('viewMap');
+  const mapEl = $('map');
+  const map3dEl = $('map3d');
+  const btn = $('btnToggle3d');
+  if (view3d) {
+    initMap3d();
+    view?.classList.add('view-3d');
+    mapEl?.setAttribute('aria-hidden', 'true');
+    map3dEl?.setAttribute('aria-hidden', 'false');
+    if (btn) btn.textContent = '2D 地圖';
+    requestAnimationFrame(() => {
+      map3d?.resize();
+      followMap3d(false);
+    });
+  } else {
+    view?.classList.remove('view-3d');
+    mapEl?.setAttribute('aria-hidden', 'false');
+    map3dEl?.setAttribute('aria-hidden', 'true');
+    if (btn) btn.textContent = '3D 地圖';
+    setTimeout(() => map?.invalidateSize(), 120);
+  }
+}
+
 function updatePlayerMarker() {
   if (!playerMarker) return;
   playerMarker.setLatLng([displayLat, displayLng]);
@@ -543,6 +765,7 @@ function updatePlayerMarker() {
     );
   }
   radiusCircle?.setLatLng([displayLat, displayLng]);
+  updatePlayerMarker3d();
 }
 
 function applyTapStep() {
@@ -559,6 +782,7 @@ function applyTapStep() {
   if (vec.nx > 0) facingLeft = false;
   updatePlayerMarker();
   map?.panTo([displayLat, displayLng], { animate: false });
+  followMap3d(false);
   renderNearbyList();
   lastNearbyListRender = performance.now();
   onPlayerPositionChangedForStreet();
@@ -609,6 +833,7 @@ function renderMonsterMarkers() {
     marker.on('click', () => tryOpenCatch(s));
     monsterLayer.addLayer(marker);
   });
+  renderMonsterMarkers3d();
 }
 
 function spawnDistanceStatus(s) {
@@ -886,6 +1111,7 @@ function startGps() {
       isWalking = pos.coords.speed != null && pos.coords.speed > 0.3;
       updatePlayerMarker();
       map.panTo([displayLat, displayLng], { animate: true, duration: 0.35 });
+      followMap3d(true);
       setStatus('gpsStatus', `GPS 定位中（誤差約 ${Math.round(pos.coords.accuracy || 0)} 公尺）。按方向鍵可改手動走。`);
       renderNearbyList();
       onPlayerPositionChangedForStreet();
@@ -931,6 +1157,7 @@ function gameLoop(ts) {
       displayLng += (playerLng - displayLng) * smooth;
       updatePlayerMarker();
       map?.panTo([displayLat, displayLng], { animate: false });
+      followMap3d(false);
       if (playerLat !== prevLat || playerLng !== prevLng) {
         onPlayerPositionChangedForStreet();
       }
@@ -1039,6 +1266,7 @@ function toggleMapStyle() {
     btn.textContent = '街道圖';
     setStatus('gpsStatus', '已切換為 Esri 衛星圖 + 地名標籤。');
   }
+  syncMap3dBasemap();
 }
 
 function toggleFullscreen() {
@@ -1114,6 +1342,7 @@ function animateFlyTo(targetLat, targetLng) {
         displayLng = playerLng;
         updatePlayerMarker();
         map.setView([displayLat, displayLng], map.getZoom(), { animate: false });
+        followMap3d(false);
         requestAnimationFrame(frame);
         return;
       }
@@ -1124,6 +1353,7 @@ function animateFlyTo(targetLat, targetLng) {
       displayLng = targetLng;
       updatePlayerMarker();
       map.setView([targetLat, targetLng], map.getZoom(), { animate: false });
+      followMap3d(false);
       if (landElapsed < landMs) {
         fx.classList.remove('phase-fly');
         fx.classList.add('phase-land');
@@ -1200,6 +1430,7 @@ function bindUi() {
   $('btnCheckUpdate')?.addEventListener('click', checkUpdate);
   $('btnGps')?.addEventListener('click', () => (gpsMode ? stopGps() : startGps()));
   $('btnMapStyle')?.addEventListener('click', toggleMapStyle);
+  $('btnToggle3d')?.addEventListener('click', toggle3dView);
   $('btnFullscreen')?.addEventListener('click', toggleFullscreen);
   $('btnStreetView')?.addEventListener('click', toggleStreetView);
   $('btnSaveMapillaryToken')?.addEventListener('click', () => {
@@ -1245,6 +1476,10 @@ function bindUi() {
 
   document.addEventListener('fullscreenchange', () => {
     $('btnFullscreen').textContent = document.fullscreenElement ? '退出全螢幕' : '全螢幕';
+    setTimeout(() => {
+      map?.invalidateSize();
+      map3d?.resize();
+    }, 120);
   });
 }
 

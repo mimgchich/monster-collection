@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+
 import {
   MONSTERS,
   evolutionStage,
@@ -317,6 +319,14 @@ const dbgErr = formatStreetDebug({
   apiErrorMessage: 'x'.repeat(250),
 });
 assert(dbgErr.includes('API：') && dbgErr.length < 400, 'API 錯誤截斷 200 字');
+
+const indexHtml = readFileSync(new URL('./index.html', import.meta.url), 'utf8');
+const appJsSource = readFileSync(new URL('./app.js', import.meta.url), 'utf8');
+assert(indexHtml.includes('map3d'), 'index.html 含 map3d');
+assert(indexHtml.includes('btnToggle3d'), 'index.html 含 btnToggle3d');
+assert(/maplibre/i.test(indexHtml), 'index.html 含 maplibre');
+assert(appJsSource.includes('pitch: 60'), 'app.js 含 pitch: 60');
+assert(appJsSource.includes('3D傾斜版（12/31）'), 'app.js 含新版本標記');
 
 if (failed) {
   console.error(`\n${failed} 項測試失敗`);

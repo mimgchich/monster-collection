@@ -139,17 +139,57 @@ h1, h2 {
 }
 
 .map-street-wrap {
+  position: relative;
   width: 100%;
 }
 
-#map {
+#map,
+#map3d {
   width: 100%;
   height: min(52vh, 420px);
   z-index: 1;
 }
 
-#viewMap.street-view-on #map {
+#map3d {
+  display: none;
+}
+
+#viewMap.view-3d #map {
+  display: none;
+}
+
+#viewMap.view-3d #map3d {
+  display: block;
+}
+
+#viewMap.street-view-on #map,
+#viewMap.street-view-on #map3d {
   height: min(32vh, 240px);
+}
+
+.sky-gradient {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 38%;
+  pointer-events: none;
+  z-index: 2;
+  display: none;
+  background: linear-gradient(
+    to bottom,
+    rgba(56, 189, 248, 0.72) 0%,
+    rgba(125, 211, 252, 0.35) 45%,
+    transparent 100%
+  );
+}
+
+#viewMap.view-3d .sky-gradient {
+  display: block;
+}
+
+#map3d .maplibregl-canvas {
+  outline: none;
 }
 
 #viewMap.street-view-on .nearby-panel {
@@ -344,9 +384,18 @@ h1, h2 {
 .map-tools {
   display: flex;
   flex-wrap: wrap;
-  gap: 8px;
+  gap: 6px;
   align-items: center;
   margin-top: 8px;
+  padding: 0 12px;
+  max-width: 100%;
+}
+
+.map-tools .btn {
+  font-size: 0.8rem;
+  padding: 8px 10px;
+  flex: 0 1 auto;
+  max-width: 100%;
 }
 
 .map-move-hint {
@@ -593,6 +642,192 @@ h1, h2 {
   filter: drop-shadow(0 2px 4px rgba(0, 0, 0, 0.5));
   background: transparent !important;
   border: none !important;
+}
+
+/* MapLibre 3D 低多邊形角色 */
+.char3d {
+  position: relative;
+  width: 52px;
+  height: 72px;
+  cursor: default;
+}
+
+.char3d-shadow {
+  position: absolute;
+  left: 50%;
+  bottom: 2px;
+  width: 28px;
+  height: 10px;
+  transform: translateX(-50%);
+  background: rgba(15, 23, 42, 0.45);
+  border-radius: 50%;
+  filter: blur(1px);
+}
+
+.char3d-figure {
+  position: absolute;
+  left: 50%;
+  bottom: 6px;
+  width: 36px;
+  height: 56px;
+  transform: translateX(-50%);
+  transform-origin: center bottom;
+}
+
+.char3d-hat {
+  position: absolute;
+  top: 0;
+  left: 50%;
+  width: 22px;
+  height: 10px;
+  margin-left: -11px;
+  background: #ef4444;
+  clip-path: polygon(8% 100%, 92% 100%, 100% 40%, 50% 0%, 0% 40%);
+}
+
+.char3d-head {
+  position: absolute;
+  top: 8px;
+  left: 50%;
+  width: 18px;
+  height: 16px;
+  margin-left: -9px;
+  background: #fde047;
+  clip-path: polygon(20% 0%, 80% 0%, 100% 55%, 75% 100%, 25% 100%, 0% 55%);
+  border: 2px solid #1e293b;
+  box-sizing: border-box;
+}
+
+.char3d-torso {
+  position: absolute;
+  top: 22px;
+  left: 50%;
+  width: 16px;
+  height: 18px;
+  margin-left: -8px;
+  background: #22d3ee;
+  clip-path: polygon(15% 0%, 85% 0%, 100% 100%, 0% 100%);
+}
+
+.char3d-arm,
+.char3d-leg {
+  position: absolute;
+  background: #0f766e;
+  transform-origin: top center;
+  clip-path: polygon(25% 0%, 75% 0%, 100% 100%, 0% 100%);
+}
+
+.char3d-arm {
+  top: 24px;
+  width: 6px;
+  height: 16px;
+}
+
+.char3d-arm-l {
+  left: 4px;
+}
+
+.char3d-arm-r {
+  right: 4px;
+}
+
+.char3d-leg {
+  top: 38px;
+  width: 7px;
+  height: 18px;
+}
+
+.char3d-leg-l {
+  left: 10px;
+}
+
+.char3d-leg-r {
+  right: 10px;
+}
+
+.char3d.idle .char3d-figure {
+  animation: char3d-breathe 2.2s ease-in-out infinite;
+}
+
+.char3d.walking .char3d-arm-l {
+  animation: char3d-swing 0.32s ease-in-out infinite alternate;
+}
+
+.char3d.walking .char3d-arm-r {
+  animation: char3d-swing 0.32s ease-in-out infinite alternate-reverse;
+}
+
+.char3d.walking .char3d-leg-l {
+  animation: char3d-swing 0.32s ease-in-out infinite alternate-reverse;
+}
+
+.char3d.walking .char3d-leg-r {
+  animation: char3d-swing 0.32s ease-in-out infinite alternate;
+}
+
+.char3d.walking .char3d-figure {
+  animation: char3d-hop 0.32s ease-in-out infinite;
+}
+
+.char3d.facing-left .char3d-figure {
+  transform: translateX(-50%) scaleX(-1);
+}
+
+.char3d.facing-right .char3d-figure {
+  transform: translateX(-50%) scaleX(1);
+}
+
+@keyframes char3d-breathe {
+  0%, 100% { transform: translateX(-50%) translateY(0); }
+  50% { transform: translateX(-50%) translateY(-2px); }
+}
+
+@keyframes char3d-hop {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-4px); }
+}
+
+@keyframes char3d-swing {
+  from { transform: rotate(-28deg); }
+  to { transform: rotate(28deg); }
+}
+
+.monster3d {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-end;
+  width: 44px;
+  height: 52px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  cursor: pointer;
+  animation: monster3d-bob 1.8s ease-in-out infinite;
+  touch-action: manipulation;
+}
+
+.monster3d-shadow {
+  position: absolute;
+  bottom: 0;
+  width: 26px;
+  height: 8px;
+  background: rgba(15, 23, 42, 0.4);
+  border-radius: 50%;
+}
+
+.monster3d-emoji {
+  position: relative;
+  font-size: 1.65rem;
+  line-height: 1;
+  filter: drop-shadow(0 2px 5px rgba(0, 0, 0, 0.45));
+  margin-bottom: 6px;
+}
+
+@keyframes monster3d-bob {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-6px); }
 }
 
 /* 超人飛行 FX */
