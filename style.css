@@ -410,6 +410,105 @@ h1, h2 {
   font-size: 0.85rem;
 }
 
+.route-panel {
+  margin: 8px 12px 0;
+  background: var(--surface);
+  border-radius: 12px;
+  padding: 10px;
+}
+
+.route-panel.hidden {
+  display: none;
+}
+
+.route-panel input[type='search'],
+.route-profile-select {
+  width: 100%;
+  padding: 10px;
+  border-radius: 8px;
+  border: 1px solid #334155;
+  background: #0f172a;
+  color: var(--text);
+  margin-bottom: 8px;
+  font-size: 0.9rem;
+}
+
+.route-panel input.route-disabled {
+  opacity: 0.65;
+  pointer-events: none;
+}
+
+.route-current-row,
+.route-profile-row {
+  display: block;
+  font-size: 0.85rem;
+  margin-bottom: 8px;
+  color: var(--text);
+}
+
+.route-current-row input {
+  margin-right: 8px;
+  min-width: 20px;
+  min-height: 20px;
+}
+
+.route-plan-btn,
+.route-ctrl-btn {
+  min-height: 44px;
+}
+
+.route-controls {
+  margin: 8px 12px 0;
+  padding: 10px;
+  background: var(--surface);
+  border-radius: 12px;
+}
+
+.route-controls.hidden {
+  display: none;
+}
+
+.route-progress {
+  font-size: 0.8rem;
+  line-height: 1.4;
+  margin: 0 0 8px;
+  color: var(--accent);
+}
+
+.route-control-btns {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.route-control-btns .btn {
+  flex: 1 1 calc(50% - 6px);
+  min-height: 44px;
+  font-size: 0.85rem;
+}
+
+.route-marker-icon {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  font-size: 0.75rem;
+  font-weight: 700;
+  color: #0f172a;
+  border: 2px solid #fff;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.45);
+}
+
+.route-marker-start {
+  background: #4ade80;
+}
+
+.route-marker-end {
+  background: #f87171;
+}
+
 .map-tools {
   display: flex;
   flex-wrap: wrap;
@@ -1210,7 +1309,8 @@ body.fs-map .bottom-nav,
 body.fs-map .map-attribution,
 body.fs-map .map-search,
 body.fs-map .street-panel,
-body.fs-map .map-move-hint {
+body.fs-map .map-move-hint,
+body.fs-map .route-panel {
   display: none !important;
 }
 
@@ -1351,4 +1451,26 @@ body.fs-map .nearby-list {
 
 body.fs-map .nearby-list li {
   padding: 6px 0;
+}
+
+body.fs-map .route-controls {
+  position: fixed;
+  left: calc(8px + env(safe-area-inset-left, 0px));
+  right: calc(8px + env(safe-area-inset-right, 0px));
+  top: calc(100px + env(safe-area-inset-top, 0px));
+  z-index: 1100;
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: 12px;
+  background: rgba(30, 41, 59, 0.94);
+  border: 1px solid rgba(148, 163, 184, 0.35);
+  box-shadow: 0 2px 12px rgba(0, 0, 0, 0.4);
+}
+
+body.fs-map.route-mode-on .route-controls:not(.hidden) {
+  display: block !important;
+}
+
+body.fs-map.route-mode-on .route-controls.hidden {
+  display: none !important;
 }

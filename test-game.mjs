@@ -42,6 +42,12 @@ import {
   REVERSE_GEO_MIN_REQUEST_INTERVAL_MS,
   REVERSE_GEO_NEAR_RADIUS_M,
   REVERSE_GEO_NEAR_MAX_AGE_MS,
+  osrmRouteUrl,
+  parseOsrmRoute,
+  routeCumulativeDistances,
+  positionAtRouteDistance,
+  formatRouteProgress,
+  movementRouteDirectionFromKeys,
 } from './game.js';
 
 let failed = 0;
@@ -150,6 +156,58 @@ assert(
 assert(reverseGeocodeMinIntervalElapsed(nowGeo - REVERSE_GEO_MIN_REQUEST_INTERVAL_MS, nowGeo), '間隔足夠可查');
 assert(REVERSE_GEO_NEAR_RADIUS_M === 500 && REVERSE_GEO_NEAR_MAX_AGE_MS === 30000, '節流常數');
 assert(TAP_STEP_M > 0, '點按步距應為正數');
+
+const footUrl = osrmRouteUrl('foot', { lat: 25.04, lng: 121.51 }, { lat: 25.05, lng: 121.52 });
+assert(footUrl.includes('router.project-osrm.org/route/v1/foot/'), 'OSRM URL profile foot');
+assert(footUrl.includes('121.51,25.04;121.52,25.05'), 'OSRM URL lng,lat 順序');
+assert(footUrl.includes('geometries=geojson'), 'OSRM URL geometries=geojson');
+const driveUrl = osrmRouteUrl('driving', { lat: 1, lng: 2 }, { lat: 3, lng: 4 });
+assert(driveUrl.includes('/driving/'), 'OSRM driving profile');
+
+const okOsrm = parseOsrmRoute({
+  code: 'Ok',
+  routes: [
+    {
+      distance: 1200,
+      duration: 900,
+      geometry: { coordinates: [[121.5, 25.0], [121.51, 25.01], [121.52, 25.02]] },
+    },
+  ],
+});
+assert(okOsrm && okOsrm.coords.length === 3, 'parseOsrmRoute 座標數');
+assert(okOsrm.coords[0].lat === 25.0 && okOsrm.coords[0].lng === 121.5, 'parseOsrmRoute 轉 lat/lng');
+assert(okOsrm.distanceM === 1200 && okOsrm.durationS === 900, 'parseOsrmRoute 距離時間');
+
+assert(parseOsrmRoute({ code: 'NoRoute', routes: [] }) === null, 'NoRoute 回 null');
+assert(parseOsrmRoute({ code: 'Ok', routes: [] }) === null, '空 routes 回 null');
+assert(parseOsrmRoute(null) === null, 'null 回 null');
+
+const rCoords = [
+  { lat: 25.0, lng: 121.5 },
+  { lat: 25.001, lng: 121.5 },
+  { lat: 25.002, lng: 121.5 },
+];
+const rCum = routeCumulativeDistances(rCoords);
+assert(rCum.length === rCoords.length && rCum[0] === 0, '累積距離起點 0');
+assert(rCum[2] > rCum[1] && rCum[1] > 0, '累積距離遞增');
+
+const atStart = positionAtRouteDistance(rCoords, rCum, 0);
+assert(atStart.lat === 25.0 && atStart.lng === 121.5, '起點位置');
+const midDist = rCum[1] / 2;
+const atMid = positionAtRouteDistance(rCoords, rCum, midDist);
+assert(atMid.lat > 25.0 && atMid.lat < 25.001, '中點內插');
+const pastEnd = positionAtRouteDistance(rCoords, rCum, 99999);
+assert(pastEnd.lat === 25.002, '超界 clamp 終點');
+
+const progStr = formatRouteProgress(1200, 3500);
+assert(progStr.includes('進度') && progStr.includes('%'), 'formatRouteProgress 百分比');
+assert(progStr.includes('1.2 公里') && progStr.includes('2.3 公里') && progStr.includes('3.5 公里'), 'formatRouteProgress 公里');
+const progM = formatRouteProgress(50, 200);
+assert(progM.includes('50 公尺') && progM.includes('150 公尺'), 'formatRouteProgress 公尺');
+
+assert(movementRouteDirectionFromKeys(['up']) === 1, '路線模式上為前進');
+assert(movementRouteDirectionFromKeys(['left']) === -1, '路線模式左為後退');
+assert(movementRouteDirectionFromKeys(['up', 'down']) === 0, '相反鍵抵消');
 
 const vUp = movementVectorFromKeys(['up']);
 assert(vUp && Math.abs(vUp.ny - 1) < 1e-6 && Math.abs(vUp.nx) < 1e-6, '上向量');
@@ -406,10 +464,29 @@ assert(indexHtml.includes('map3d'), 'index.html 含 map3d');
 assert(indexHtml.includes('btnToggle3d'), 'index.html 含 btnToggle3d');
 assert(/maplibre/i.test(indexHtml), 'index.html 含 maplibre');
 assert(appJsSource.includes('pitch: 60'), 'app.js 含 pitch: 60');
-assert(appJsSource.includes('速率縣市版（1/2）'), 'app.js 含新版本標記');
-assert(appJsSource.includes("ASSET_V = '20270102-1'"), 'app.js ASSET_V 20270102-1');
-assert(indexHtml.includes('速率縣市版（1/2）'), 'index.html 含版本標記');
-assert(indexHtml.includes('20270102-1'), 'index.html 靜態資源 v=20270102-1');
+assert(appJsSource.includes('路線模式版（1/2）'), 'app.js 含新版本標記');
+assert(appJsSource.includes("ASSET_V = '20270102-2'"), 'app.js ASSET_V 20270102-2');
+assert(indexHtml.includes('路線模式版（1/2）'), 'index.html 含版本標記');
+assert(indexHtml.includes('20270102-2'), 'index.html 靜態資源 v=20270102-2');
+assert(indexHtml.includes('id="btnRouteOpen"') && indexHtml.includes('id="routePanel"'), 'index 路線入口');
+assert(
+  indexHtml.includes('id="routeStart"') &&
+    indexHtml.includes('id="routeEnd"') &&
+    indexHtml.includes('id="routePlan"') &&
+    indexHtml.includes('id="routePlayPause"') &&
+    indexHtml.includes('id="routeForward"') &&
+    indexHtml.includes('id="routeBack"') &&
+    indexHtml.includes('id="routeExit"') &&
+    indexHtml.includes('id="routeProgress"'),
+  'index 路線控制元素',
+);
+assert(
+  appJsSource.includes('router.project-osrm.org') &&
+    appJsSource.includes('osrmRouteUrl') &&
+    appJsSource.includes('parseOsrmRoute') &&
+    appJsSource.includes('advanceRouteDistance'),
+  'app 路線與 OSRM',
+);
 assert(indexHtml.includes('id="moveHud"') && indexHtml.includes('id="hudSpeed"') && indexHtml.includes('id="hudPlace"'), 'index.html moveHud 元素');
 assert(
   appJsSource.includes('nominatim.openstreetmap.org/reverse') &&
@@ -420,6 +497,7 @@ assert(
 
 const styleCss = readFileSync(new URL('./style.css', import.meta.url), 'utf8');
 assert(styleCss.includes('body.fs-map'), 'style.css 含 fs-map');
+assert(styleCss.includes('body.fs-map') && styleCss.includes('route-controls'), 'style fs-map routeControls');
 assert(styleCss.includes('100dvh'), 'style.css 全螢幕地圖 100dvh');
 assert(/safe-area-inset-(top|bottom|left|right)/.test(styleCss), 'style.css 含 safe-area 全螢幕疊層');
 assert(

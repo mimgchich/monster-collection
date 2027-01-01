@@ -4,18 +4,18 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
   <meta name="theme-color" content="#0f172a" />
-  <meta name="game-version" content="速率縣市版（1/2）" />
+  <meta name="game-version" content="路線模式版（1/2）" />
   <title>怪獸收集・衛星街道版</title>
-  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css?v=20270102-1" />
-  <link rel="stylesheet" href="https://unpkg.com/maplibre-gl@4/dist/maplibre-gl.css?v=20270102-1" />
-  <link rel="stylesheet" href="style.css?v=20270102-1" />
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css?v=20270102-2" />
+  <link rel="stylesheet" href="https://unpkg.com/maplibre-gl@4/dist/maplibre-gl.css?v=20270102-2" />
+  <link rel="stylesheet" href="style.css?v=20270102-2" />
 </head>
 <body>
   <div id="app">
     <header class="top-bar">
       <div class="brand">
         <h1>怪獸收集</h1>
-        <span class="version-tag" id="versionTag">速率縣市版（1/2）</span>
+        <span class="version-tag" id="versionTag">路線模式版（1/2）</span>
       </div>
       <div class="top-actions">
         <button type="button" id="btnCheckUpdate" class="btn ghost">檢查更新</button>
@@ -45,12 +45,37 @@
         </div>
       </div>
       <div class="map-overlay map-tools">
+        <button type="button" id="btnRouteOpen" class="btn">🛣 路線</button>
         <button type="button" id="btnGps" class="btn">用我的位置</button>
         <span class="inline-status" id="gpsStatus"></span>
         <button type="button" id="btnMapStyle" class="btn">街道圖</button>
         <button type="button" id="btnToggle3d" class="btn">3D 地圖</button>
         <button type="button" id="btnFullscreen" class="btn">全螢幕</button>
         <button type="button" id="btnStreetView" class="btn btn-street-toggle" aria-pressed="false">🚶 街景逛街</button>
+      </div>
+      <section id="routePanel" class="route-panel hidden" aria-label="路線規劃">
+        <input type="search" id="routeStart" placeholder="起點：地址/地標，或留空用目前位置" enterkeyhint="search" />
+        <label class="route-current-row">
+          <input type="checkbox" id="routeStartCurrent" />
+          起點用目前位置
+        </label>
+        <input type="search" id="routeEnd" placeholder="終點：地址/地標" enterkeyhint="search" />
+        <label class="route-profile-row" for="routeProfile">交通方式</label>
+        <select id="routeProfile" class="route-profile-select">
+          <option value="foot" selected>步行</option>
+          <option value="driving">開車</option>
+        </select>
+        <button type="button" id="routePlan" class="btn primary route-plan-btn">規劃路線</button>
+        <p class="inline-status" id="routeStatus" aria-live="polite"></p>
+      </section>
+      <div id="routeControls" class="route-controls hidden" aria-label="沿路線移動">
+        <p id="routeProgress" class="route-progress"></p>
+        <div class="route-control-btns">
+          <button type="button" id="routePlayPause" class="btn route-ctrl-btn">▶ 自動前進</button>
+          <button type="button" id="routeBack" class="btn route-ctrl-btn">⏪ 後退</button>
+          <button type="button" id="routeForward" class="btn route-ctrl-btn">⏩ 前進</button>
+          <button type="button" id="routeExit" class="btn ghost route-ctrl-btn">結束路線</button>
+        </div>
       </div>
       <section id="streetPanel" class="street-panel hidden" aria-label="Mapillary 街景">
         <div class="street-token-row">
@@ -146,8 +171,8 @@
     衛星圖資來源 Esri — World Imagery（僅限<strong>非商業</strong>使用須保留標示）。地名標籤：Esri Reference。
   </footer>
 
-  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js?v=20270102-1"></script>
-  <script src="https://unpkg.com/maplibre-gl@4/dist/maplibre-gl.js?v=20270102-1"></script>
-  <script type="module" src="app.js?v=20270102-1"></script>
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js?v=20270102-2"></script>
+  <script src="https://unpkg.com/maplibre-gl@4/dist/maplibre-gl.js?v=20270102-2"></script>
+  <script type="module" src="app.js?v=20270102-2"></script>
 </body>
 </html>

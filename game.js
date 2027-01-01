@@ -711,3 +711,114 @@ export function reverseGeocodeMinIntervalElapsed(lastRequestAt, now) {
 export function reverseGeocodeApplyAllowed(fetchSeq, latestSeq) {
   return fetchSeq === latestSeq;
 }
+
+/**
+ * OSRM 公開路由 URL（lng,lat 順序；geometries=geojson）
+ * @param {'foot'|'driving'} profile 步行 foot、開車 driving
+ * @param {{ lat: number, lng: number }} start
+ * @param {{ lat: number, lng: number }} end
+ */
+export function osrmRouteUrl(profile, start, end) {
+  const p = profile === 'driving' ? 'driving' : 'foot';
+  const { lng: slng, lat: slat } = start;
+  const { lng: elng, lat: elat } = end;
+  return `https://router.project-osrm.org/route/v1/${p}/${slng},${slat};${elng},${elat}?overview=full&geometries=geojson`;
+}
+
+/**
+ * @param {object|null|undefined} json OSRM 回應
+ * @returns {{ coords: {lat:number,lng:number}[], distanceM: number, durationS: number }|null}
+ */
+export function parseOsrmRoute(json) {
+  if (!json || typeof json !== 'object') return null;
+  if (json.code !== 'Ok') return null;
+  const route = json.routes?.[0];
+  const raw = route?.geometry?.coordinates;
+  if (!Array.isArray(raw) || raw.length < 2) return null;
+  const coords = [];
+  for (const pair of raw) {
+    if (!Array.isArray(pair) || pair.length < 2) return null;
+    const lng = Number(pair[0]);
+    const lat = Number(pair[1]);
+    if (!Number.isFinite(lat) || !Number.isFinite(lng)) return null;
+    coords.push({ lat, lng });
+  }
+  if (coords.length < 2) return null;
+  return {
+    coords,
+    distanceM: Number(route.distance) || 0,
+    durationS: Number(route.duration) || 0,
+  };
+}
+
+/**
+ * @param {{ lat: number, lng: number }[]} coords
+ * @returns {number[]} 與 coords 同長；cum[0]=0
+ */
+export function routeCumulativeDistances(coords) {
+  if (!coords?.length) return [0];
+  const cum = [0];
+  for (let i = 1; i < coords.length; i += 1) {
+    const seg = haversineMeters(coords[i - 1].lat, coords[i - 1].lng, coords[i].lat, coords[i].lng);
+    cum.push(cum[i - 1] + seg);
+  }
+  return cum;
+}
+
+/**
+ * @param {{ lat: number, lng: number }[]} coords
+ * @param {number[]} cum routeCumulativeDistances 結果
+ * @param {number} distM 沿路距離（公尺，會 clamp 0..總長）
+ */
+export function positionAtRouteDistance(coords, cum, distM) {
+  if (!coords?.length) return { lat: 0, lng: 0 };
+  const total = cum[cum.length - 1] ?? 0;
+  const d = Math.max(0, Math.min(distM, total));
+  if (d <= 0) return { lat: coords[0].lat, lng: coords[0].lng };
+  for (let i = 1; i < coords.length; i += 1) {
+    if (cum[i] >= d) {
+      const segLen = cum[i] - cum[i - 1];
+      const t = segLen > 1e-9 ? (d - cum[i - 1]) / segLen : 0;
+      return {
+        lat: coords[i - 1].lat + (coords[i].lat - coords[i - 1].lat) * t,
+        lng: coords[i - 1].lng + (coords[i].lng - coords[i - 1].lng) * t,
+      };
+    }
+  }
+  const last = coords[coords.length - 1];
+  return { lat: last.lat, lng: last.lng };
+}
+
+function formatRouteDistLabel(m) {
+  const v = Math.max(0, m);
+  if (v < 1000) return `${Math.round(v)} 公尺`;
+  return `${(v / 1000).toFixed(1)} 公里`;
+}
+
+/**
+ * @param {number} doneM 已走距離
+ * @param {number} totalM 總長
+ * @returns {string}
+ */
+export function formatRouteProgress(doneM, totalM) {
+  const total = Math.max(0, totalM);
+  const done = Math.max(0, Math.min(doneM, total));
+  const pct = total > 0 ? Math.round((done / total) * 100) : 0;
+  const remain = Math.max(0, total - done);
+  return `進度 ${pct}%・已走 ${formatRouteDistLabel(done)}・剩 ${formatRouteDistLabel(remain)}・總長 ${formatRouteDistLabel(total)}`;
+}
+
+/**
+ * 路線模式：↑/→ 前進、↓/← 後退（沿路徑）
+ * @param {Set<string>|string[]} keys
+ * @returns {-1|0|1}
+ */
+export function movementRouteDirectionFromKeys(keys) {
+  const set = keys instanceof Set ? keys : new Set(keys);
+  let dir = 0;
+  if (set.has('up') || set.has('right')) dir += 1;
+  if (set.has('down') || set.has('left')) dir -= 1;
+  if (dir > 0) return 1;
+  if (dir < 0) return -1;
+  return 0;
+}

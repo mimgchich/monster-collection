@@ -32,13 +32,20 @@ import {
   shouldReverseGeocode,
   reverseGeocodeMinIntervalElapsed,
   reverseGeocodeApplyAllowed,
-} from './game.js?v=20270102-1';
+  osrmRouteUrl,
+  parseOsrmRoute,
+  routeCumulativeDistances,
+  positionAtRouteDistance,
+  formatRouteProgress,
+  movementRouteDirectionFromKeys,
+} from './game.js?v=20270102-2';
 
 const STORAGE_KEY = 'monster-satellite-v1';
 const MAPILLARY_TOKEN_KEY = 'monster-mapillary-token';
 const MOVE_SPEED_KEY = 'monster-move-speed-multiplier';
-const ASSET_V = '20270102-1';
-const VERSION_LABEL = '速率縣市版（1/2）';
+const ASSET_V = '20270102-2';
+const VERSION_LABEL = '路線模式版（1/2）';
+const OSRM_ROUTE_BASE = 'https://router.project-osrm.org';
 const NOMINATIM_REVERSE = 'https://nominatim.openstreetmap.org/reverse';
 const GPS_SPEED_ESTIMATE_MAX_KMH = 300;
 const RESPAWN_TRAVEL_M = 400;
@@ -109,6 +116,21 @@ let lastRespawnCenterLat = DEFAULT_CENTER[0];
 let lastRespawnCenterLng = DEFAULT_CENTER[1];
 /** @type {1|10|100} */
 let moveSpeedMultiplier = 1;
+
+let routeActive = false;
+let routePlanning = false;
+/** @type {{ lat: number, lng: number }[]} */
+let routeCoords = [];
+/** @type {number[]} */
+let routeCumDist = [0];
+let routeTotalM = 0;
+let routeDoneM = 0;
+let routePlaying = false;
+let routeHoldDir = 0;
+/** @type {L.Polyline|null} */
+let routePolyline2d = null;
+/** @type {L.LayerGroup|null} */
+let routeMarkers2d = null;
 
 /** @type {typeof nearbySpawns[0]|null} */
 let activeCatch = null;
@@ -1114,11 +1136,330 @@ function initMap3d() {
       .addTo(map3d);
     renderMonsterMarkers3d();
     updateCatchRing3d();
+    ensureRouteLayer3d();
     if (view3d) {
       map3d.resize();
       followMap3d(false);
     }
   });
+}
+
+function routeLineGeoJson() {
+  if (!routeCoords.length) {
+    return { type: 'FeatureCollection', features: [] };
+  }
+  return {
+    type: 'Feature',
+    properties: {},
+    geometry: {
+      type: 'LineString',
+      coordinates: routeCoords.map((c) => [c.lng, c.lat]),
+    },
+  };
+}
+
+function ensureRouteLayer3d() {
+  if (!map3dReady || !map3d) return;
+  const data = routeLineGeoJson();
+  if (!map3d.getSource('route-line')) {
+    map3d.addSource('route-line', { type: 'geojson', data });
+    map3d.addLayer({
+      id: 'route-line-layer',
+      type: 'line',
+      source: 'route-line',
+      layout: { 'line-join': 'round', 'line-cap': 'round' },
+      paint: {
+        'line-color': '#38bdf8',
+        'line-width': 6,
+        'line-opacity': 0.95,
+      },
+    });
+  } else {
+    map3d.getSource('route-line').setData(data);
+  }
+}
+
+function clearRouteMapLayers() {
+  if (routePolyline2d) {
+    map?.removeLayer(routePolyline2d);
+    routePolyline2d = null;
+  }
+  if (routeMarkers2d) {
+    map?.removeLayer(routeMarkers2d);
+    routeMarkers2d = null;
+  }
+  if (map3dReady && map3d?.getSource('route-line')) {
+    map3d.getSource('route-line').setData({ type: 'FeatureCollection', features: [] });
+  }
+}
+
+function drawRouteOnMaps() {
+  clearRouteMapLayers();
+  if (!routeCoords.length) return;
+  const latlngs = routeCoords.map((c) => [c.lat, c.lng]);
+  routePolyline2d = L.polyline(latlngs, {
+    color: '#38bdf8',
+    weight: 6,
+    opacity: 0.95,
+    lineJoin: 'round',
+    lineCap: 'round',
+  }).addTo(map);
+  routeMarkers2d = L.layerGroup().addTo(map);
+  const mk = (label, cls, pt) =>
+    L.marker([pt.lat, pt.lng], {
+      icon: L.divIcon({
+        className: '',
+        html: `<div class="route-marker-icon ${cls}">${label}</div>`,
+        iconSize: [28, 28],
+        iconAnchor: [14, 14],
+      }),
+    });
+  routeMarkers2d.addLayer(mk('起', 'route-marker-start', routeCoords[0]));
+  routeMarkers2d.addLayer(mk('終', 'route-marker-end', routeCoords[routeCoords.length - 1]));
+  ensureRouteLayer3d();
+  if (map) {
+    const bounds = L.latLngBounds(latlngs);
+    map.fitBounds(bounds, { padding: [48, 48] });
+  }
+  if (map3dReady && map3d) {
+    const lngs = routeCoords.map((c) => c.lng);
+    const lats = routeCoords.map((c) => c.lat);
+    map3d.fitBounds(
+      [
+        [Math.min(...lngs), Math.min(...lats)],
+        [Math.max(...lngs), Math.max(...lats)],
+      ],
+      { padding: 60, duration: 0 },
+    );
+  }
+}
+
+function syncRouteModeUi() {
+  document.body.classList.toggle('route-mode-on', routeActive);
+  const ctrl = $('routeControls');
+  if (ctrl) ctrl.classList.toggle('hidden', !routeActive);
+  updateRouteProgressUi();
+  updateRoutePlayPauseUi();
+}
+
+function updateRouteProgressUi() {
+  const el = $('routeProgress');
+  if (!el) return;
+  if (!routeActive) {
+    el.textContent = '';
+    return;
+  }
+  el.textContent = formatRouteProgress(routeDoneM, routeTotalM);
+}
+
+function updateRoutePlayPauseUi() {
+  const btn = $('routePlayPause');
+  if (!btn) return;
+  btn.textContent = routePlaying ? '⏸ 暫停' : '▶ 自動前進';
+  btn.setAttribute('aria-pressed', routePlaying ? 'true' : 'false');
+}
+
+function facingAlongRoute(distM) {
+  const eps = Math.min(3, Math.max(1, routeTotalM * 0.001));
+  const a = positionAtRouteDistance(routeCoords, routeCumDist, distM);
+  const b = positionAtRouteDistance(routeCoords, routeCumDist, Math.min(routeTotalM, distM + eps));
+  if (b.lng < a.lng - 1e-9) facingLeft = true;
+  else if (b.lng > a.lng + 1e-9) facingLeft = false;
+}
+
+function setPlayerAtRouteDistance(distM) {
+  const pos = positionAtRouteDistance(routeCoords, routeCumDist, distM);
+  playerLat = pos.lat;
+  playerLng = pos.lng;
+  displayLat = pos.lat;
+  displayLng = pos.lng;
+  facingAlongRoute(distM);
+  updatePlayerMarker();
+  map?.panTo([displayLat, displayLng], { animate: false });
+  followMap3d(false);
+}
+
+function advanceRouteDistance(deltaM) {
+  if (!routeActive || !routeCoords.length) return;
+  const prev = routeDoneM;
+  routeDoneM = Math.max(0, Math.min(routeTotalM, routeDoneM + deltaM));
+  const moved = routeDoneM !== prev;
+  if (moved) {
+    setPlayerAtRouteDistance(routeDoneM);
+    checkMaybeRespawnByDistance();
+    renderNearbyList();
+    lastNearbyListRender = performance.now();
+    onPlayerPositionChangedForStreet();
+    onPlayerPositionChangedForGeocode();
+    updateRouteProgressUi();
+  }
+  if (routeDoneM >= routeTotalM - 0.5) {
+    routePlaying = false;
+    routeHoldDir = 0;
+    isWalking = false;
+    updateHudSpeed(0);
+    updateRoutePlayPauseUi();
+    setStatus('routeStatus', '已抵達終點 🎉');
+  } else if (deltaM !== 0) {
+    isWalking = true;
+    updateHudSpeed(manualSpeedKmh(moveSpeedMultiplier));
+    clearTapSpeedTimer();
+    showTapStepSpeedBrief();
+  }
+}
+
+function exitRouteMode() {
+  routeActive = false;
+  routePlaying = false;
+  routeHoldDir = 0;
+  routeCoords = [];
+  routeCumDist = [0];
+  routeTotalM = 0;
+  routeDoneM = 0;
+  clearRouteMapLayers();
+  syncRouteModeUi();
+  clearMovementInput();
+  if (!gpsMode) updateHudSpeed(0);
+}
+
+function syncRouteStartField() {
+  const useCur = $('routeStartCurrent')?.checked ?? false;
+  routeStartUseCurrent = useCur;
+  const input = $('routeStart');
+  if (!input) return;
+  input.classList.toggle('route-disabled', useCur);
+  input.disabled = useCur;
+  if (useCur) {
+    input.value = `目前位置（${playerLat.toFixed(5)}, ${playerLng.toFixed(5)}）`;
+  }
+}
+
+async function geocodeRoutePoint(query, fieldLabel) {
+  const results = await searchNominatim(query, { acceptLanguage: 'zh-TW' });
+  if (!results?.length) {
+    throw new Error(`${fieldLabel}找不到「${query}」，請換關鍵字或改試英文地名。`);
+  }
+  const r = results[0];
+  const lat = parseFloat(r.lat);
+  const lon = parseFloat(r.lon);
+  if (!Number.isFinite(lat) || !Number.isFinite(lon)) {
+    throw new Error(`${fieldLabel}地址解析失敗，請換關鍵字再試。`);
+  }
+  return { lat, lng: lon, label: r.display_name };
+}
+
+function osrmErrorMessage(json, httpOk) {
+  const code = json?.code;
+  if (code && code !== 'Ok') {
+    return `路線規劃失敗：OSRM 無法規劃這段路（${code}），請換起訖點或交通方式。`;
+  }
+  if (!httpOk) return '路線規劃失敗：OSRM 服務暫時無法連線，請稍後再試。';
+  return '路線規劃失敗：未取得有效路線，請換起訖點或交通方式。';
+}
+
+async function onRoutePlan() {
+  if (routePlanning) return;
+  const endQ = $('routeEnd')?.value.trim();
+  if (!endQ) {
+    setStatus('routeStatus', '請輸入終點地址或地標。');
+    return;
+  }
+  const profile = $('routeProfile')?.value === 'driving' ? 'driving' : 'foot';
+  const planBtn = $('routePlan');
+  routePlanning = true;
+  if (planBtn) planBtn.disabled = true;
+  setStatus('routeStatus', '規劃中…');
+
+  try {
+    let startPt;
+    const useCur = $('routeStartCurrent')?.checked || !$('routeStart')?.value.trim();
+    if (useCur) {
+      startPt = { lat: playerLat, lng: playerLng, label: '目前位置' };
+    } else {
+      const startQ = $('routeStart')?.value.trim();
+      if (!startQ) {
+        startPt = { lat: playerLat, lng: playerLng, label: '目前位置' };
+      } else {
+        startPt = await geocodeRoutePoint(startQ, '起點：');
+      }
+    }
+    const endPt = await geocodeRoutePoint(endQ, '終點：');
+
+    const url = osrmRouteUrl(profile, startPt, endPt);
+    if (!url.startsWith(OSRM_ROUTE_BASE)) {
+      throw new Error('路線規劃失敗：內部 URL 錯誤。');
+    }
+    const res = await fetch(url, {
+      headers: { Accept: 'application/json' },
+    });
+    let json = null;
+    try {
+      json = await res.json();
+    } catch {
+      json = null;
+    }
+    const parsed = parseOsrmRoute(json);
+    if (!parsed) {
+      setStatus('routeStatus', osrmErrorMessage(json, res.ok));
+      return;
+    }
+
+    routeCoords = parsed.coords;
+    routeCumDist = routeCumulativeDistances(routeCoords);
+    routeTotalM = routeCumDist[routeCumDist.length - 1] || parsed.distanceM;
+    routeDoneM = 0;
+    routePlaying = false;
+    routeHoldDir = 0;
+    routeActive = true;
+    drawRouteOnMaps();
+    setPlayerAtRouteDistance(0);
+    checkMaybeRespawnByDistance();
+    renderNearbyList();
+    syncRouteModeUi();
+    const distKm = routeTotalM >= 1000 ? `${(routeTotalM / 1000).toFixed(1)} 公里` : `${Math.round(routeTotalM)} 公尺`;
+    const modeLabel = profile === 'driving' ? '開車' : '步行';
+    setStatus(
+      'routeStatus',
+      `路線就緒（${modeLabel}，約 ${distKm}）。按「▶ 自動前進」或方向鍵沿路線走；結束請按「結束路線」。`,
+    );
+    updateHudSpeed(0);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : '路線規劃失敗，請檢查網路後再試。';
+    setStatus('routeStatus', msg);
+  } finally {
+    routePlanning = false;
+    if (planBtn) planBtn.disabled = false;
+  }
+}
+
+function bindRouteHoldButton(id, dir) {
+  const btn = $(id);
+  if (!btn) return;
+  const stop = () => {
+    routeHoldDir = 0;
+    btn.classList.remove('pressed');
+    if (!routePlaying && !movementRouteDirectionFromKeys(keysDown)) {
+      isWalking = false;
+      if (!gpsMode) updateHudSpeed(0);
+    }
+  };
+  const down = (e) => {
+    if (!routeActive) return;
+    e.preventDefault();
+    onManualControl();
+    try {
+      btn.setPointerCapture(e.pointerId);
+    } catch {
+      /* ignore */
+    }
+    routeHoldDir = dir;
+    btn.classList.add('pressed');
+    advanceRouteDistance(TAP_STEP_M * moveSpeedMultiplier * dir);
+  };
+  btn.addEventListener('pointerdown', down);
+  btn.addEventListener('pointerup', stop);
+  btn.addEventListener('pointercancel', stop);
+  btn.addEventListener('lostpointercapture', stop);
 }
 
 function toggle3dView() {
@@ -1144,6 +1485,7 @@ function toggle3dView() {
     if (btn) btn.textContent = '3D 地圖';
     setTimeout(() => map?.invalidateSize(), 120);
   }
+  if (routeActive) ensureRouteLayer3d();
   syncFullscreenButtonLabel();
 }
 
@@ -1168,6 +1510,12 @@ function updatePlayerMarker() {
 
 function applyTapStep() {
   if (gpsMode) return;
+  if (routeActive) {
+    const dir = movementRouteDirectionFromKeys(keysDown);
+    if (!dir) return;
+    advanceRouteDistance(TAP_STEP_M * moveSpeedMultiplier * dir);
+    return;
+  }
   const vec = movementVectorFromKeys(keysDown);
   if (!vec) return;
   const next = stepPosition(playerLat, playerLng, vec, TAP_STEP_M * moveSpeedMultiplier);
@@ -1553,6 +1901,44 @@ function gameLoop(ts) {
   lastFrame = ts;
 
   if (!gpsMode) {
+    if (routeActive) {
+      let dir = routeHoldDir;
+      if (!dir) dir = movementRouteDirectionFromKeys(keysDown);
+      const moving = routePlaying || dir !== 0;
+      if (moving) {
+        isWalking = true;
+        updateHudSpeed(manualSpeedKmh(moveSpeedMultiplier));
+        clearTapSpeedTimer();
+        const speed = WALK_SPEED_MPS * moveSpeedMultiplier;
+        let deltaM = 0;
+        if (routePlaying) deltaM += speed * dt;
+        if (dir !== 0) deltaM += dir * speed * dt;
+        if (deltaM !== 0) {
+          const before = routeDoneM;
+          advanceRouteDistance(deltaM);
+          if (ts - lastNearbyListRender >= 400 && routeDoneM !== before) {
+            renderNearbyList();
+            lastNearbyListRender = ts;
+          }
+        }
+        if (streetViewOn) {
+          streetWasMoving = true;
+          clearStreetStopTimer();
+        }
+      } else {
+        isWalking = false;
+        if (tapSpeedTimer == null) updateHudSpeed(0);
+        if (streetViewOn && streetWasMoving) {
+          streetWasMoving = false;
+          scheduleStreetStopRefresh();
+        }
+        if (reverseHighSpeedActive || reversePeriodicTimer) {
+          reverseHighSpeedActive = false;
+          clearReversePeriodicTimer();
+          scheduleReverseGeocodeStop();
+        }
+      }
+    } else {
     const vec = movementVectorFromKeys(keysDown);
     if (vec) {
       isWalking = true;
@@ -1607,6 +1993,7 @@ function gameLoop(ts) {
         clearReversePeriodicTimer();
         scheduleReverseGeocodeStop();
       }
+    }
     }
   } else {
     updatePlayerMarker();
@@ -1716,11 +2103,14 @@ async function toggleFullscreen() {
   await enterMapFullscreenMode();
 }
 
-async function searchNominatim(q) {
+async function searchNominatim(q, options = {}) {
   const url = new URL('https://nominatim.openstreetmap.org/search');
   url.searchParams.set('format', 'json');
   url.searchParams.set('limit', '5');
   url.searchParams.set('q', q);
+  if (options.acceptLanguage) {
+    url.searchParams.set('accept-language', options.acceptLanguage);
+  }
   const res = await fetch(url, {
     headers: { Accept: 'application/json', 'User-Agent': 'MonsterSatelliteGame/1.0 (educational; GitHub Pages)' },
   });
@@ -1863,7 +2253,14 @@ async function checkUpdate() {
 
 function bindUi() {
   $('btnCheckUpdate')?.addEventListener('click', checkUpdate);
-  $('btnGps')?.addEventListener('click', () => (gpsMode ? stopGps() : startGps()));
+  $('btnGps')?.addEventListener('click', () => {
+    if (routeActive) {
+      exitRouteMode();
+      setStatus('routeStatus', '已結束路線，改為使用 GPS 定位。');
+    }
+    if (gpsMode) stopGps();
+    else startGps();
+  });
   $('btnMapStyle')?.addEventListener('click', toggleMapStyle);
   $('btnToggle3d')?.addEventListener('click', toggle3dView);
   $('btnFullscreen')?.addEventListener('click', toggleFullscreen);
@@ -1884,6 +2281,29 @@ function bindUi() {
   $('btnFlyOpen')?.addEventListener('click', () => {
     $('flyPanel').classList.toggle('hidden');
   });
+  $('btnRouteOpen')?.addEventListener('click', () => {
+    $('routePanel')?.classList.toggle('hidden');
+  });
+  $('routeStartCurrent')?.addEventListener('change', syncRouteStartField);
+  $('routePlan')?.addEventListener('click', onRoutePlan);
+  $('routeEnd')?.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') onRoutePlan();
+  });
+  $('routePlayPause')?.addEventListener('click', () => {
+    if (!routeActive) return;
+    routePlaying = !routePlaying;
+    updateRoutePlayPauseUi();
+    if (!routePlaying) {
+      isWalking = false;
+      if (!gpsMode && !routeHoldDir && !movementRouteDirectionFromKeys(keysDown)) updateHudSpeed(0);
+    }
+  });
+  $('routeExit')?.addEventListener('click', () => {
+    exitRouteMode();
+    setStatus('routeStatus', '已結束路線，恢復自由移動。');
+  });
+  bindRouteHoldButton('routeForward', 1);
+  bindRouteHoldButton('routeBack', -1);
   $('btnFlySearch')?.addEventListener('click', onFlySearch);
   $('flyQuery')?.addEventListener('keydown', (e) => {
     if (e.key === 'Enter') onFlySearch();
