@@ -1163,3 +1163,154 @@ h1, h2 {
 .hidden {
   display: none !important;
 }
+
+/* 地圖沉浸式全螢幕（Fullscreen API + iOS Safari CSS fallback） */
+body.fs-map {
+  padding-bottom: 0;
+  overflow: hidden;
+}
+
+body.fs-map #app {
+  max-width: none;
+  margin: 0;
+}
+
+body.fs-map .top-bar,
+body.fs-map .storage-hint,
+body.fs-map .bottom-nav,
+body.fs-map .map-attribution,
+body.fs-map .map-search,
+body.fs-map .street-panel,
+body.fs-map .map-move-hint {
+  display: none !important;
+}
+
+body.fs-map #viewMap.fs-map {
+  display: block !important;
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100dvh;
+  max-width: none;
+  padding: 0;
+  z-index: 700;
+  margin: 0;
+}
+
+body.fs-map .map-street-wrap {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
+body.fs-map #map,
+body.fs-map #map3d {
+  width: 100%;
+  height: 100% !important;
+  min-height: 100dvh;
+}
+
+body.fs-map #viewMap.street-view-on #map,
+body.fs-map #viewMap.street-view-on #map3d {
+  height: 100% !important;
+  min-height: 100dvh;
+}
+
+body.fs-map #viewMap.street-view-on .nearby-panel {
+  max-height: 30dvh;
+}
+
+body.fs-map .map-tools {
+  position: static;
+  display: block;
+  padding: 0;
+  margin: 0;
+  height: 0;
+  overflow: visible;
+  border: none;
+}
+
+body.fs-map .map-tools > *:not(#btnFullscreen):not(#btnToggle3d) {
+  display: none !important;
+}
+
+body.fs-map #btnFullscreen {
+  position: fixed;
+  top: calc(8px + env(safe-area-inset-top, 0px));
+  right: calc(8px + env(safe-area-inset-right, 0px));
+  z-index: 1200;
+  min-height: 44px;
+  font-weight: 700;
+  background: rgba(30, 41, 59, 0.94);
+  box-shadow: 0 2px 12px rgba(0, 0, 0, 0.45);
+}
+
+body.fs-map #btnToggle3d {
+  position: fixed;
+  top: calc(8px + env(safe-area-inset-top, 0px));
+  left: calc(8px + env(safe-area-inset-left, 0px));
+  z-index: 1200;
+  font-size: 0.78rem;
+  padding: 8px 10px;
+  background: rgba(30, 41, 59, 0.94);
+  box-shadow: 0 2px 12px rgba(0, 0, 0, 0.45);
+}
+
+body.fs-map .dpad {
+  bottom: calc(12px + env(safe-area-inset-bottom, 0px));
+  right: calc(12px + env(safe-area-inset-right, 0px));
+  z-index: 1150;
+}
+
+body.fs-map .move-speed-block {
+  position: fixed;
+  left: calc(8px + env(safe-area-inset-left, 0px));
+  bottom: calc(12px + env(safe-area-inset-bottom, 0px));
+  margin: 0;
+  z-index: 1150;
+  max-width: calc(100% - 190px);
+  padding: 6px 10px;
+  border-radius: 999px;
+  background: rgba(30, 41, 59, 0.92);
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.35);
+}
+
+body.fs-map .move-speed-label {
+  font-size: 0.72rem;
+}
+
+body.fs-map .speed-btn {
+  min-height: 36px;
+  padding: 6px 12px;
+  font-size: 0.8rem;
+}
+
+body.fs-map .nearby-panel {
+  position: fixed;
+  left: calc(8px + env(safe-area-inset-left, 0px));
+  bottom: calc(64px + env(safe-area-inset-bottom, 0px));
+  margin: 0;
+  z-index: 1100;
+  width: auto;
+  max-width: calc(100% - 190px);
+  max-height: 30dvh;
+  overflow: auto;
+  -webkit-overflow-scrolling: touch;
+  background: rgba(30, 41, 59, 0.88);
+  border: 1px solid rgba(148, 163, 184, 0.35);
+  padding: 8px 10px;
+}
+
+body.fs-map .nearby-panel h2 {
+  font-size: 0.78rem;
+  margin: 0;
+}
+
+body.fs-map .nearby-list {
+  font-size: 0.82rem;
+}
+
+body.fs-map .nearby-list li {
+  padding: 6px 0;
+}

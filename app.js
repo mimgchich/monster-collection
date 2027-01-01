@@ -26,13 +26,13 @@ import {
   mapillaryImagesUrl,
   fetchMapillaryRadiusWithAuthFallback,
   normalizeMoveSpeedMultiplier,
-} from './game.js?v=20270101-1';
+} from './game.js?v=20270101-2';
 
 const STORAGE_KEY = 'monster-satellite-v1';
 const MAPILLARY_TOKEN_KEY = 'monster-mapillary-token';
 const MOVE_SPEED_KEY = 'monster-move-speed-multiplier';
-const ASSET_V = '20270101-1';
-const VERSION_LABEL = '移動速度版（1/1）';
+const ASSET_V = '20270101-2';
+const VERSION_LABEL = '3D全螢幕版（1/1）';
 const RESPAWN_TRAVEL_M = 400;
 const OSM_TILE = 'https://tile.openstreetmap.org/{z}/{x}/{y}.png';
 const STREET_REFRESH_M = 25;
@@ -82,6 +82,10 @@ let monsterLayer = null;
 /** @type {import('maplibre-gl').Map|null} */
 let map3d = null;
 let view3d = false;
+/** CSS 沉浸式全螢幕（含 API 失敗時的 fallback） */
+let mapFullscreenActive = false;
+/** 曾成功以 Fullscreen API 進入；僅在此為 true 時才把 API 結束事件當成離開全螢幕 */
+let fullscreenApiEngaged = false;
 let map3dReady = false;
 /** @type {import('maplibre-gl').Marker|null} */
 let playerMarker3d = null;
@@ -558,7 +562,97 @@ function toggleStreetView() {
   setStreetViewEnabled(!streetViewOn);
 }
 
+function getFullscreenElement() {
+  return document.fullscreenElement || document.webkitFullscreenElement || null;
+}
+
+function requestMapFullscreen(el) {
+  const req = el.requestFullscreen || el.webkitRequestFullscreen;
+  if (!req) return Promise.reject(new Error('fullscreen unsupported'));
+  return Promise.resolve(req.call(el));
+}
+
+function exitBrowserFullscreen() {
+  const exit = document.exitFullscreen || document.webkitExitFullscreen;
+  if (exit) return Promise.resolve(exit.call(document));
+  return Promise.resolve();
+}
+
+function scheduleMapResizeAfterFs() {
+  setTimeout(() => {
+    map?.invalidateSize();
+    map3d?.resize();
+  }, 120);
+  setTimeout(() => {
+    map?.invalidateSize();
+    map3d?.resize();
+  }, 320);
+}
+
+function syncFullscreenButtonLabel() {
+  const btn = $('btnFullscreen');
+  if (!btn) return;
+  if (mapFullscreenActive) {
+    btn.textContent = '退出全螢幕';
+  } else if (view3d) {
+    btn.textContent = '3D全螢幕';
+  } else {
+    btn.textContent = '全螢幕';
+  }
+}
+
+function setMapFullscreenClass(active) {
+  mapFullscreenActive = active;
+  document.body.classList.toggle('fs-map', active);
+  $('viewMap')?.classList.toggle('fs-map', active);
+  document.body.style.overflow = active ? 'hidden' : '';
+  syncFullscreenButtonLabel();
+}
+
+function exitMapFullscreenMode() {
+  const apiEl = getFullscreenElement();
+  if (fullscreenApiEngaged && apiEl) {
+    exitBrowserFullscreen().catch(() => {});
+  }
+  fullscreenApiEngaged = false;
+  if (mapFullscreenActive) {
+    setMapFullscreenClass(false);
+    scheduleMapResizeAfterFs();
+  }
+}
+
+async function enterMapFullscreenMode() {
+  const viewMap = $('viewMap');
+  if (!viewMap) return;
+  setMapFullscreenClass(true);
+  try {
+    await requestMapFullscreen(viewMap);
+    fullscreenApiEngaged = true;
+  } catch {
+    fullscreenApiEngaged = false;
+  }
+  scheduleMapResizeAfterFs();
+}
+
+function onFullscreenChange() {
+  const el = getFullscreenElement();
+  if (el) {
+    fullscreenApiEngaged = true;
+    if (!mapFullscreenActive) setMapFullscreenClass(true);
+    syncFullscreenButtonLabel();
+    scheduleMapResizeAfterFs();
+    return;
+  }
+  if (!fullscreenApiEngaged) return;
+  fullscreenApiEngaged = false;
+  if (mapFullscreenActive) {
+    setMapFullscreenClass(false);
+    scheduleMapResizeAfterFs();
+  }
+}
+
 function navTo(view) {
+  if (view !== 'map' && mapFullscreenActive) exitMapFullscreenMode();
   document.querySelectorAll('.view').forEach((v) => {
     v.classList.remove('view-active');
     v.classList.add('hidden');
@@ -800,6 +894,7 @@ function toggle3dView() {
     if (btn) btn.textContent = '3D 地圖';
     setTimeout(() => map?.invalidateSize(), 120);
   }
+  syncFullscreenButtonLabel();
 }
 
 function updatePlayerMarker() {
@@ -1332,17 +1427,16 @@ function toggleMapStyle() {
   syncMap3dBasemap();
 }
 
-function toggleFullscreen() {
-  const root = document.documentElement;
-  if (!document.fullscreenElement) {
-    root.requestFullscreen?.().catch(() => {
-      setStatus('gpsStatus', '無法進入全螢幕：此瀏覽器可能不支援，請用手動放大。');
-    });
-    $('btnFullscreen').textContent = '退出全螢幕';
-  } else {
-    document.exitFullscreen?.();
-    $('btnFullscreen').textContent = '全螢幕';
+async function toggleFullscreen() {
+  if (mapFullscreenActive || getFullscreenElement()) {
+    exitMapFullscreenMode();
+    return;
   }
+  if (!view3d) {
+    toggle3dView();
+    await new Promise((r) => requestAnimationFrame(r));
+  }
+  await enterMapFullscreenMode();
 }
 
 async function searchNominatim(q) {
@@ -1544,17 +1638,22 @@ function bindUi() {
     });
   });
 
-  document.addEventListener('fullscreenchange', () => {
-    $('btnFullscreen').textContent = document.fullscreenElement ? '退出全螢幕' : '全螢幕';
-    setTimeout(() => {
-      map?.invalidateSize();
-      map3d?.resize();
-    }, 120);
+  document.addEventListener('fullscreenchange', onFullscreenChange);
+  document.addEventListener('webkitfullscreenchange', onFullscreenChange);
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && mapFullscreenActive) exitMapFullscreenMode();
+  });
+  window.addEventListener('resize', () => {
+    if (mapFullscreenActive) map3d?.resize();
+  });
+  window.addEventListener('orientationchange', () => {
+    if (mapFullscreenActive) scheduleMapResizeAfterFs();
   });
 }
 
 function init() {
   $('versionTag').textContent = VERSION_LABEL;
+  syncFullscreenButtonLabel();
   moveSpeedMultiplier = loadMoveSpeedMultiplier();
   syncSpeedButtons();
   initMap();

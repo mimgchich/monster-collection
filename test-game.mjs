@@ -347,7 +347,37 @@ assert(indexHtml.includes('map3d'), 'index.html 含 map3d');
 assert(indexHtml.includes('btnToggle3d'), 'index.html 含 btnToggle3d');
 assert(/maplibre/i.test(indexHtml), 'index.html 含 maplibre');
 assert(appJsSource.includes('pitch: 60'), 'app.js 含 pitch: 60');
-assert(appJsSource.includes('移動速度版（1/1）'), 'app.js 含新版本標記');
+assert(appJsSource.includes('3D全螢幕版（1/1）'), 'app.js 含新版本標記');
+assert(appJsSource.includes("ASSET_V = '20270101-2'"), 'app.js ASSET_V 20270101-2');
+assert(indexHtml.includes('3D全螢幕版（1/1）'), 'index.html 含版本標記');
+assert(indexHtml.includes('20270101-2'), 'index.html 靜態資源 v=20270101-2');
+
+const styleCss = readFileSync(new URL('./style.css', import.meta.url), 'utf8');
+assert(styleCss.includes('body.fs-map'), 'style.css 含 fs-map');
+assert(styleCss.includes('100dvh'), 'style.css 全螢幕地圖 100dvh');
+assert(/safe-area-inset-(top|bottom|left|right)/.test(styleCss), 'style.css 含 safe-area 全螢幕疊層');
+assert(
+  styleCss.includes('body.fs-map .map-search,') && !styleCss.includes('body.fs-map .map-overlay,'),
+  '全螢幕隱藏僅 map-search，不隱藏 map-tools（含 btnFullscreen）',
+);
+assert(
+  indexHtml.includes('class="map-overlay map-tools"') && /map-tools[\s\S]*btnFullscreen/.test(indexHtml),
+  'btnFullscreen 父層為 map-tools 非單獨 map-search',
+);
+assert(
+  styleCss.includes('body.fs-map .map-tools {') &&
+    styleCss.includes('body.fs-map #btnFullscreen {') &&
+    styleCss.includes('body.fs-map .dpad {') &&
+    styleCss.includes('body.fs-map .move-speed-block {') &&
+    styleCss.includes('body.fs-map .nearby-panel {'),
+  '全螢幕保留 map-tools／退出、dpad、速度、附近怪獸疊層樣式',
+);
+assert(appJsSource.includes('退出全螢幕') && indexHtml.includes('btnFullscreen'), '全螢幕退出控制');
+assert(appJsSource.includes('fullscreenApiEngaged'), 'app.js 追蹤 Fullscreen API 是否啟用');
+assert(appJsSource.includes('setMapFullscreenClass'), 'app.js CSS fallback 類別');
+assert(appJsSource.includes('webkitRequestFullscreen') || appJsSource.includes('webkitFullscreen'), 'app.js webkit 全螢幕前綴');
+assert(appJsSource.includes('requestMapFullscreen(viewMap)'), 'app.js 對 viewMap 請求全螢幕');
+assert(appJsSource.includes('3D全螢幕'), 'app.js 3D 全螢幕按鈕標籤');
 assert(appJsSource.includes('monster-move-speed-multiplier'), 'app.js 含移動速度 localStorage key');
 assert(
   appJsSource.includes('TAP_STEP_M * moveSpeedMultiplier') &&
