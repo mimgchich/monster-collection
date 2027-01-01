@@ -25,12 +25,15 @@ import {
   formatStreetDebug,
   mapillaryImagesUrl,
   fetchMapillaryRadiusWithAuthFallback,
-} from './game.js?v=20261231-3';
+  normalizeMoveSpeedMultiplier,
+} from './game.js?v=20270101-1';
 
 const STORAGE_KEY = 'monster-satellite-v1';
 const MAPILLARY_TOKEN_KEY = 'monster-mapillary-token';
-const ASSET_V = '20261231-3';
-const VERSION_LABEL = '3D傾斜版（12/31）';
+const MOVE_SPEED_KEY = 'monster-move-speed-multiplier';
+const ASSET_V = '20270101-1';
+const VERSION_LABEL = '移動速度版（1/1）';
+const RESPAWN_TRAVEL_M = 400;
 const OSM_TILE = 'https://tile.openstreetmap.org/{z}/{x}/{y}.png';
 const STREET_REFRESH_M = 25;
 const MAPILLARY_FETCH_LIMIT = '100';
@@ -90,6 +93,10 @@ let char3dFacingLeft = false;
 /** @type {{ instanceId: string, monsterId: string, lat: number, lng: number }[]} */
 let nearbySpawns = [];
 let spawnSeed = 0;
+let lastRespawnCenterLat = DEFAULT_CENTER[0];
+let lastRespawnCenterLng = DEFAULT_CENTER[1];
+/** @type {1|10|100} */
+let moveSpeedMultiplier = 1;
 
 /** @type {typeof nearbySpawns[0]|null} */
 let activeCatch = null;
@@ -129,6 +136,52 @@ function loadSave() {
 
 function saveGame() {
   localStorage.setItem(STORAGE_KEY, JSON.stringify(gameState));
+}
+
+function loadMoveSpeedMultiplier() {
+  try {
+    const raw = localStorage.getItem(MOVE_SPEED_KEY);
+    return normalizeMoveSpeedMultiplier(raw);
+  } catch {
+    return 1;
+  }
+}
+
+function saveMoveSpeedMultiplier(value) {
+  try {
+    localStorage.setItem(MOVE_SPEED_KEY, String(value));
+  } catch {
+    /* ignore */
+  }
+}
+
+function updateMoveHint() {
+  const el = $('moveHint');
+  if (!el) return;
+  const tapM = TAP_STEP_M * moveSpeedMultiplier;
+  const walkMps = WALK_SPEED_MPS * moveSpeedMultiplier;
+  el.textContent = `目前 ${moveSpeedMultiplier}倍：點按一步約 ${tapM} 公尺，按住約 ${walkMps} 公尺/秒。按住右下方向鍵走動`;
+}
+
+function syncSpeedButtons() {
+  document.querySelectorAll('.speed-btn').forEach((btn) => {
+    const sp = normalizeMoveSpeedMultiplier(btn.getAttribute('data-speed'));
+    const on = sp === moveSpeedMultiplier;
+    btn.classList.toggle('active', on);
+    btn.setAttribute('aria-pressed', on ? 'true' : 'false');
+  });
+  updateMoveHint();
+}
+
+function setMoveSpeedMultiplier(value) {
+  moveSpeedMultiplier = normalizeMoveSpeedMultiplier(value);
+  saveMoveSpeedMultiplier(moveSpeedMultiplier);
+  syncSpeedButtons();
+}
+
+function checkMaybeRespawnByDistance() {
+  const d = haversineMeters(lastRespawnCenterLat, lastRespawnCenterLng, playerLat, playerLng);
+  if (d > RESPAWN_TRAVEL_M) respawnNearby(false);
 }
 
 let gameState = loadSave();
@@ -772,7 +825,7 @@ function applyTapStep() {
   if (gpsMode) return;
   const vec = movementVectorFromKeys(keysDown);
   if (!vec) return;
-  const next = stepPosition(playerLat, playerLng, vec, TAP_STEP_M);
+  const next = stepPosition(playerLat, playerLng, vec, TAP_STEP_M * moveSpeedMultiplier);
   playerLat = next.lat;
   playerLng = next.lng;
   displayLat = playerLat;
@@ -783,6 +836,7 @@ function applyTapStep() {
   updatePlayerMarker();
   map?.panTo([displayLat, displayLng], { animate: false });
   followMap3d(false);
+  checkMaybeRespawnByDistance();
   renderNearbyList();
   lastNearbyListRender = performance.now();
   onPlayerPositionChangedForStreet();
@@ -815,6 +869,8 @@ function respawnNearby(forceNewSeed = false) {
   });
   renderMonsterMarkers();
   renderNearbyList();
+  lastRespawnCenterLat = playerLat;
+  lastRespawnCenterLng = playerLng;
 }
 
 function renderMonsterMarkers() {
@@ -1113,6 +1169,7 @@ function startGps() {
       map.panTo([displayLat, displayLng], { animate: true, duration: 0.35 });
       followMap3d(true);
       setStatus('gpsStatus', `GPS 定位中（誤差約 ${Math.round(pos.coords.accuracy || 0)} 公尺）。按方向鍵可改手動走。`);
+      checkMaybeRespawnByDistance();
       renderNearbyList();
       onPlayerPositionChangedForStreet();
     },
@@ -1149,17 +1206,23 @@ function gameLoop(ts) {
       if (vec.nx > 0) facingLeft = false;
       const prevLat = playerLat;
       const prevLng = playerLng;
-      const next = stepPosition(playerLat, playerLng, vec, WALK_SPEED_MPS * dt);
+      const next = stepPosition(playerLat, playerLng, vec, WALK_SPEED_MPS * moveSpeedMultiplier * dt);
       playerLat = next.lat;
       playerLng = next.lng;
-      const smooth = 1 - Math.exp(-12 * dt);
-      displayLat += (playerLat - displayLat) * smooth;
-      displayLng += (playerLng - displayLng) * smooth;
+      if (moveSpeedMultiplier >= 10) {
+        displayLat = playerLat;
+        displayLng = playerLng;
+      } else {
+        const smooth = 1 - Math.exp(-12 * dt);
+        displayLat += (playerLat - displayLat) * smooth;
+        displayLng += (playerLng - displayLng) * smooth;
+      }
       updatePlayerMarker();
       map?.panTo([displayLat, displayLng], { animate: false });
       followMap3d(false);
       if (playerLat !== prevLat || playerLng !== prevLng) {
         onPlayerPositionChangedForStreet();
+        checkMaybeRespawnByDistance();
       }
       if (ts - lastNearbyListRender >= 400) {
         renderNearbyList();
@@ -1467,6 +1530,13 @@ function bindUi() {
     $('btnBallNormal').classList.remove('active');
   });
 
+  document.querySelectorAll('.speed-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const sp = btn.getAttribute('data-speed');
+      setMoveSpeedMultiplier(sp);
+    });
+  });
+
   document.querySelectorAll('.nav-btn, .back-link').forEach((el) => {
     el.addEventListener('click', () => {
       const target = el.getAttribute('data-nav');
@@ -1485,24 +1555,16 @@ function bindUi() {
 
 function init() {
   $('versionTag').textContent = VERSION_LABEL;
+  moveSpeedMultiplier = loadMoveSpeedMultiplier();
+  syncSpeedButtons();
   initMap();
   bindKeys();
   bindUi();
   respawnNearby(true);
   animId = requestAnimationFrame(gameLoop);
 
-  let movedCells = 0;
-  const lastCell = { lat: 0, lng: 0 };
   setInterval(() => {
-    const cLat = Math.floor(playerLat * 200);
-    const cLng = Math.floor(playerLng * 200);
-    if (cLat !== lastCell.lat || cLng !== lastCell.lng) {
-      lastCell.lat = cLat;
-      lastCell.lng = cLng;
-      movedCells += 1;
-      if (movedCells % 3 === 0) respawnNearby(false);
-      renderNearbyList();
-    }
+    renderNearbyList();
   }, 2000);
 }
 

@@ -398,6 +398,52 @@ h1, h2 {
   max-width: 100%;
 }
 
+.move-speed-block {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 8px 12px 0;
+  max-width: calc(100% - 180px);
+}
+
+.move-speed-label {
+  font-size: 0.8rem;
+  font-weight: 700;
+  color: var(--text);
+  flex-shrink: 0;
+}
+
+.speed-btns {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.speed-btn {
+  border: 1px solid #475569;
+  border-radius: 10px;
+  padding: 8px 14px;
+  min-height: 40px;
+  font-size: 0.85rem;
+  font-weight: 600;
+  background: var(--surface);
+  color: var(--text);
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+.speed-btn.active {
+  background: var(--accent);
+  color: #0f172a;
+  border-color: var(--accent);
+  outline: 2px solid rgba(56, 189, 248, 0.45);
+}
+
+.speed-btn:active {
+  transform: scale(0.97);
+}
+
 .map-move-hint {
   font-size: 0.72rem;
   color: var(--muted);

@@ -277,6 +277,20 @@ export const WALK_SPEED_MPS = 12;
 /** 點按方向鍵單步距離（公尺） */
 export const TAP_STEP_M = 6;
 
+/** 手動移動速度倍率選項 */
+export const MOVE_SPEED_MULTIPLIERS = [1, 10, 100];
+
+/**
+ * 正規化移動速度倍率（僅接受 1 / 10 / 100）
+ * @param {unknown} value
+ * @returns {1|10|100}
+ */
+export function normalizeMoveSpeedMultiplier(value) {
+  const n = value === '' || value == null ? NaN : Number(value);
+  if (MOVE_SPEED_MULTIPLIERS.includes(n)) return /** @type {1|10|100} */ (n);
+  return 1;
+}
+
 const METERS_PER_DEG_LAT = 111320;
 
 /**

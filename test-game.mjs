@@ -32,6 +32,8 @@ import {
   formatStreetDebug,
   mapillaryImagesUrl,
   fetchMapillaryRadiusWithAuthFallback,
+  MOVE_SPEED_MULTIPLIERS,
+  normalizeMoveSpeedMultiplier,
 } from './game.js';
 
 let failed = 0;
@@ -120,6 +122,25 @@ assert(eastStep.lng > baseLng, '往東經度增加');
 const tapNorth = stepPosition(baseLat, baseLng, { nx: 0, ny: 1 }, TAP_STEP_M);
 const tapDist = haversineMeters(baseLat, baseLng, tapNorth.lat, tapNorth.lng);
 assert(tapDist > TAP_STEP_M - 0.5 && tapDist < TAP_STEP_M + 0.5, `點按一步約 ${TAP_STEP_M}m`);
+
+assert(
+  JSON.stringify(MOVE_SPEED_MULTIPLIERS) === JSON.stringify([1, 10, 100]),
+  'MOVE_SPEED_MULTIPLIERS 為 [1,10,100]',
+);
+assert(normalizeMoveSpeedMultiplier(1) === 1 && normalizeMoveSpeedMultiplier(10) === 10, 'normalize 1/10');
+assert(normalizeMoveSpeedMultiplier(100) === 100, 'normalize 100');
+assert(normalizeMoveSpeedMultiplier('10') === 10 && normalizeMoveSpeedMultiplier('100') === 100, 'normalize 字串');
+assert(normalizeMoveSpeedMultiplier(0) === 1, 'normalize 0 回 1');
+assert(normalizeMoveSpeedMultiplier(5) === 1, 'normalize 5 回 1');
+assert(normalizeMoveSpeedMultiplier('abc') === 1, 'normalize abc 回 1');
+assert(normalizeMoveSpeedMultiplier(null) === 1 && normalizeMoveSpeedMultiplier(undefined) === 1, 'normalize null/undefined');
+
+const tap10 = stepPosition(baseLat, baseLng, { nx: 0, ny: 1 }, TAP_STEP_M * 10);
+const dist10 = haversineMeters(baseLat, baseLng, tap10.lat, tap10.lng);
+assert(dist10 > 59 && dist10 < 61, `10 倍點按約 60m，得到 ${dist10}`);
+const tap100 = stepPosition(baseLat, baseLng, { nx: 0, ny: 1 }, TAP_STEP_M * 100);
+const dist100 = haversineMeters(baseLat, baseLng, tap100.lat, tap100.lng);
+assert(dist100 > 599 && dist100 < 601, `100 倍點按約 600m，得到 ${dist100}`);
 
 const latT = 25.033964;
 const lonT = 121.564468;
@@ -326,7 +347,34 @@ assert(indexHtml.includes('map3d'), 'index.html 含 map3d');
 assert(indexHtml.includes('btnToggle3d'), 'index.html 含 btnToggle3d');
 assert(/maplibre/i.test(indexHtml), 'index.html 含 maplibre');
 assert(appJsSource.includes('pitch: 60'), 'app.js 含 pitch: 60');
-assert(appJsSource.includes('3D傾斜版（12/31）'), 'app.js 含新版本標記');
+assert(appJsSource.includes('移動速度版（1/1）'), 'app.js 含新版本標記');
+assert(appJsSource.includes('monster-move-speed-multiplier'), 'app.js 含移動速度 localStorage key');
+assert(
+  appJsSource.includes('TAP_STEP_M * moveSpeedMultiplier') &&
+    appJsSource.includes('WALK_SPEED_MPS * moveSpeedMultiplier'),
+  'app.js 點按與按住距離乘倍率',
+);
+assert(indexHtml.includes('移動速度'), 'index.html 含移動速度');
+assert(indexHtml.includes('data-speed="1"'), 'index.html data-speed 1');
+assert(indexHtml.includes('data-speed="10"'), 'index.html data-speed 10');
+assert(indexHtml.includes('data-speed="100"'), 'index.html data-speed 100');
+
+assert(
+  /function respawnNearby\([^)]*\)\s*\{[\s\S]*?lastRespawnCenterLat = playerLat;[\s\S]*?lastRespawnCenterLng = playerLng;/.test(
+    appJsSource,
+  ),
+  'respawnNearby 結尾更新 lastRespawnCenter',
+);
+assert(
+  /function checkMaybeRespawnByDistance\(\)\s*\{\s*const d[\s\S]*?if \(d > RESPAWN_TRAVEL_M\) respawnNearby\(false\);\s*\}/.test(
+    appJsSource,
+  ),
+  'checkMaybeRespawnByDistance 僅呼叫 respawnNearby、不重複更新中心',
+);
+assert(
+  /watchPosition\([\s\S]*?checkMaybeRespawnByDistance\(\)/.test(appJsSource),
+  'GPS watchPosition 成功回呼呼叫 checkMaybeRespawnByDistance',
+);
 
 if (failed) {
   console.error(`\n${failed} 項測試失敗`);
