@@ -85,6 +85,7 @@ import {
   trafficCamAttribution,
   trafficCamSnapshotUrlWithCacheBuster,
   FREEWAY_CCTV_XML_URL,
+  EMBEDDED_FREEWAY5_YILAN_CAMS,
   TRAFFIC_CAM_ATTRIBUTION_PROVINCIAL,
   TRAFFIC_CAM_ATTRIBUTION_FREEWAY,
   trafficCamClusterClickZoom,
@@ -109,13 +110,13 @@ import {
   upsertCameraRecord,
   removeCameraRecordAt,
   formatCameraRecordCoordsLine,
-} from './game.js?v=20270102-21';
+} from './game.js?v=20270102-22';
 
 const STORAGE_KEY = 'monster-satellite-v1';
 const MAPILLARY_TOKEN_KEY = 'monster-mapillary-token';
 const MOVE_SPEED_KEY = 'monster-move-speed-multiplier';
-const ASSET_V = '20270102-21';
-const VERSION_LABEL = '交流道攝影機版（1/2）';
+const ASSET_V = '20270102-22';
+const VERSION_LABEL = '國道標記版（1/2）';
 const TRAFFIC_CAM_MARKER_Z = 800;
 const TRAFFIC_CAM_DEFER_MAX_MS = 2500;
 const TRAFFIC_CAM_FLY_ZOOM_MIN = 15;
@@ -2381,7 +2382,8 @@ function trafficCamCompositionLabel() {
   const provincial = trafficCamData?.provincialCount ?? 0;
   const freeway = trafficCamData?.freewayCount ?? 0;
   if (!provincial && !freeway) return '';
-  return `省道${provincial}＋國道${freeway}`;
+  const suffix = trafficCamData?.freewayEmbedded ? '（內建）' : '';
+  return `省道${provincial}＋國道${freeway}${suffix}`;
 }
 
 function buildTrafficCamStatusMessage(extra = {}) {
@@ -2712,13 +2714,18 @@ async function loadTrafficCamDataIfNeeded() {
         return json;
       });
       const freewayPromise = fetchFreewayCctvList(signal)
-        .then((list) => ({ ok: true, list }))
-        .catch(() => ({ ok: false, list: [] }));
+        .then((list) =>
+          list.length
+            ? { ok: true, list, embedded: false }
+            : { ok: true, list: EMBEDDED_FREEWAY5_YILAN_CAMS, embedded: true },
+        )
+        .catch(() => ({ ok: true, list: EMBEDDED_FREEWAY5_YILAN_CAMS, embedded: true }));
       const [data, freewayResult] = await Promise.all([provincialPromise, freewayPromise]);
       const provincial = data.cameras;
       const provincialCount = provincial.length;
       const freeway = freewayResult.list;
-      const freewayLoadFailed = !freewayResult.ok;
+      const freewayLoadFailed = false;
+      const freewayEmbedded = Boolean(freewayResult.embedded);
       const merged = mergeTrafficCams(provincial, freeway);
       trafficCamData = {
         ...data,
@@ -2727,6 +2734,7 @@ async function loadTrafficCamDataIfNeeded() {
         provincialCount,
         freewayCount: freeway.length,
         freewayLoadFailed,
+        freewayEmbedded,
       };
       return true;
     } catch (err) {
