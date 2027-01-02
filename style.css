@@ -464,6 +464,84 @@ h1, h2 {
   background: rgba(30, 41, 59, 0.95);
 }
 
+.traffic-cam-live-panel {
+  flex: 1 1 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  margin-top: 4px;
+  background: rgba(15, 23, 42, 0.92);
+  border: 1px solid rgba(56, 189, 248, 0.45);
+  border-radius: 10px;
+}
+
+.traffic-cam-live-panel.hidden {
+  display: none;
+}
+
+.traffic-cam-live-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.traffic-cam-live-title {
+  margin: 0;
+  flex: 1 1 auto;
+  font-size: 0.82rem;
+  line-height: 1.35;
+  font-weight: 700;
+  color: #e2e8f0;
+}
+
+.traffic-cam-live-close {
+  flex: 0 0 auto;
+  min-height: 36px;
+  font-size: 0.75rem;
+  padding: 6px 10px;
+}
+
+.traffic-cam-live-media {
+  width: 100%;
+  background: #0f172a;
+  border-radius: 8px;
+  overflow: hidden;
+}
+
+.traffic-cam-live-img {
+  display: block;
+  width: 100%;
+  max-height: min(52vh, 360px);
+  aspect-ratio: 16 / 9;
+  object-fit: cover;
+  background: #0f172a;
+}
+
+.traffic-cam-live-status {
+  margin: 0;
+  font-size: 0.78rem;
+  color: #94a3b8;
+}
+
+.traffic-cam-live-open {
+  margin: 0;
+  font-size: 0.78rem;
+}
+
+.traffic-cam-live-attrib {
+  margin: 0;
+  font-size: 0.68rem;
+  color: var(--muted);
+}
+
+.traffic-cam-panel-note {
+  margin: 0 0 8px;
+  font-size: 0.78rem;
+  color: #7dd3fc;
+}
+
 .leaflet-container .traffic-cam-popup .leaflet-popup-content {
   margin: 10px 12px;
   max-height: min(70vh, 420px);

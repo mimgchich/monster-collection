@@ -4,18 +4,18 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
   <meta name="theme-color" content="#0f172a" />
-  <meta name="game-version" content="路況切換修復版（1/2）" />
+  <meta name="game-version" content="路況影像版（1/2）" />
   <title>怪獸收集・衛星街道版</title>
-  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css?v=20270102-16" />
-  <link rel="stylesheet" href="https://unpkg.com/maplibre-gl@4/dist/maplibre-gl.css?v=20270102-16" />
-  <link rel="stylesheet" href="style.css?v=20270102-16" />
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css?v=20270102-17" />
+  <link rel="stylesheet" href="https://unpkg.com/maplibre-gl@4/dist/maplibre-gl.css?v=20270102-17" />
+  <link rel="stylesheet" href="style.css?v=20270102-17" />
 </head>
 <body>
   <div id="app">
     <header class="top-bar">
       <div class="brand">
         <h1>怪獸收集</h1>
-        <span class="version-tag" id="versionTag">路況切換修復版（1/2）</span>
+        <span class="version-tag" id="versionTag">路況影像版（1/2）</span>
       </div>
       <div class="top-actions">
         <button type="button" id="btnCheckUpdate" class="btn ghost">檢查更新</button>
@@ -57,6 +57,20 @@
         <div id="trafficCamNearestPanel" class="traffic-cam-nearest-panel hidden" aria-label="最近路況鏡頭">
           <button type="button" id="btnTrafficCamJumpNearest" class="btn traffic-cam-jump-nearest">🎯 跳到最近鏡頭</button>
           <div id="trafficCamNearestList" class="traffic-cam-nearest-list" role="list"></div>
+          <div id="trafficCamLivePanel" class="traffic-cam-live-panel hidden" aria-label="路況即時影像">
+            <div class="traffic-cam-live-head">
+              <h3 id="trafficCamLiveTitle" class="traffic-cam-live-title"></h3>
+              <button type="button" id="btnTrafficCamLiveClose" class="btn ghost traffic-cam-live-close">✕ 關閉影像</button>
+            </div>
+            <div class="traffic-cam-live-media">
+              <img id="trafficCamLiveImg" class="traffic-cam-live-img" width="640" height="360" alt="即時路況影像" />
+            </div>
+            <p id="trafficCamLiveStatus" class="traffic-cam-live-status" aria-live="polite"></p>
+            <p class="traffic-cam-live-open">
+              <a id="trafficCamLiveOpen" href="#" target="_blank" rel="noopener noreferrer">開啟原始影像</a>
+            </p>
+            <p class="traffic-cam-live-attrib">影像：交通部公路局（政府資料開放授權條款第1版）</p>
+          </div>
         </div>
       </div>
       <section id="routePanel" class="route-panel hidden" aria-label="路線規劃">
@@ -203,8 +217,8 @@
     衛星圖資來源 Esri — World Imagery（僅限<strong>非商業</strong>使用須保留標示）。地名標籤：Esri Reference。
   </footer>
 
-  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js?v=20270102-16"></script>
-  <script src="https://unpkg.com/maplibre-gl@4/dist/maplibre-gl.js?v=20270102-16"></script>
-  <script type="module" src="app.js?v=20270102-16"></script>
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js?v=20270102-17"></script>
+  <script src="https://unpkg.com/maplibre-gl@4/dist/maplibre-gl.js?v=20270102-17"></script>
+  <script type="module" src="app.js?v=20270102-17"></script>
 </body>
 </html>

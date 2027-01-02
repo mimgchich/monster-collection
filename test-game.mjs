@@ -1012,8 +1012,8 @@ assert(
   'Asakusa 結構化 Nominatim 參數',
 );
 
-assert(appJsSource.includes('路況切換修復版（1/2）'), 'app.js 含新版本標記');
-assert(appJsSource.includes("ASSET_V = '20270102-16'"), 'app.js ASSET_V 20270102-16');
+assert(appJsSource.includes('路況影像版（1/2）'), 'app.js 含新版本標記');
+assert(appJsSource.includes("ASSET_V = '20270102-17'"), 'app.js ASSET_V 20270102-17');
 assert(appJsSource.includes('pickTrailPhotoForRouteDistance'), 'app.js 步道沿路選圖');
 assert(appJsSource.includes('已暫停，照片停在目前位置'), 'app.js 暫停照片文案');
 assert(appJsSource.includes('matchedVariant'), 'app.js geocode 回傳 matchedVariant');
@@ -1039,8 +1039,8 @@ assert(
   appJsSource.includes('TRAIL_SPEED_STORAGE_KEY') || appJsSource.includes(TRAIL_SPEED_STORAGE_KEY),
   'app.js trail speed key',
 );
-assert(indexHtml.includes('路況切換修復版（1/2）'), 'index.html 含版本標記');
-assert(indexHtml.includes('20270102-16'), 'index.html 靜態資源 v=20270102-16');
+assert(indexHtml.includes('路況影像版（1/2）'), 'index.html 含版本標記');
+assert(indexHtml.includes('20270102-17'), 'index.html 靜態資源 v=20270102-17');
 assert(indexHtml.includes('id="btnTrafficCams"'), 'index 含即時路況按鈕');
 assert(indexHtml.includes('id="trafficCamStatus"'), 'index 含路況狀態列');
 assert(indexHtml.includes('id="btnStreetTestTaipei101"'), 'index 台北101探測按鈕');
@@ -1293,6 +1293,33 @@ assert(
     styleCss.includes('min-height: 44px') &&
     styleCss.includes('traffic-cam-jump-nearest'),
   'style 最近鏡頭面板與 44px 點擊高度',
+);
+assert(
+  indexHtml.includes('id="trafficCamLivePanel"') &&
+    indexHtml.includes('id="trafficCamLiveImg"') &&
+    indexHtml.includes('id="trafficCamLiveStatus"') &&
+    indexHtml.includes('id="btnTrafficCamLiveClose"'),
+  'index 路況即時影像面板元素',
+);
+assert(
+  styleCss.includes('traffic-cam-live-panel') && styleCss.includes('traffic-cam-live-img'),
+  'style 路況即時影像面板',
+);
+assert(appJsSource.includes('selectTrafficCam') && appJsSource.includes('startTrafficCamLiveStream'), 'app.js 路況即時影像面板串流');
+assert(appJsSource.includes('stopTrafficCamStream'), 'app.js stopTrafficCamStream');
+assert(
+  /function flyToTrafficCam\(cam\)[\s\S]*?selectTrafficCam\(cam\)[\s\S]*?map\.once\('moveend'[\s\S]*?map\.flyTo/.test(
+    appJsSource,
+  ),
+  'flyToTrafficCam 先顯示面板並於 flyTo 前註冊 moveend',
+);
+assert(
+  appJsSource.includes('trafficCamDeferMarkerRefresh'),
+  'app.js 飛行中延後 marker 重整',
+);
+assert(
+  appJsSource.includes('hideTrafficCamLivePanel'),
+  'app.js 關閉路況影像面板',
 );
 
 if (failed) {

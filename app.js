@@ -80,13 +80,13 @@ import {
   formatTrafficCamDistanceLabel,
   nearestTrafficCamsToPoint,
   formatTrafficCamViewportStatus,
-} from './game.js?v=20270102-16';
+} from './game.js?v=20270102-17';
 
 const STORAGE_KEY = 'monster-satellite-v1';
 const MAPILLARY_TOKEN_KEY = 'monster-mapillary-token';
 const MOVE_SPEED_KEY = 'monster-move-speed-multiplier';
-const ASSET_V = '20270102-16';
-const VERSION_LABEL = '路況切換修復版（1/2）';
+const ASSET_V = '20270102-17';
+const VERSION_LABEL = '路況影像版（1/2）';
 const TRAFFIC_CAM_MARKER_Z = 1500;
 const TRAFFIC_CAM_FLY_ZOOM_MIN = 15;
 const TRAFFIC_CAM_JSON = `cameras-yilan.json?v=${ASSET_V}`;
@@ -232,6 +232,10 @@ let trafficCamLayer = null;
 const trafficCamMarkersById = new Map();
 let trafficCamSnapshotTimer = /** @type {ReturnType<typeof setInterval>|null} */ (null);
 let trafficCamMapSyncBound = false;
+let trafficCamDeferMarkerRefresh = false;
+let trafficCamFlyPopupOpened = false;
+/** @type {object|null} */
+let trafficCamSelectedCam = null;
 
 let trailStreetActive = false;
 let trailPrefetchRunning = false;
@@ -1801,32 +1805,120 @@ function syncTrafficCamButton() {
   $('btnTrafficCams')?.setAttribute('aria-pressed', trafficCamOn ? 'true' : 'false');
 }
 
-function stopTrafficCamPopupStream() {
+function stopTrafficCamStream() {
   if (trafficCamSnapshotTimer != null) {
     clearInterval(trafficCamSnapshotTimer);
     trafficCamSnapshotTimer = null;
   }
-  document.querySelectorAll('.traffic-cam-popup .traffic-cam-stream').forEach((img) => {
-    img.onerror = null;
-    img.removeAttribute('src');
-  });
+  const liveImg = $('trafficCamLiveImg');
+  if (liveImg) {
+    liveImg.onerror = null;
+    liveImg.onload = null;
+    liveImg.removeAttribute('src');
+  }
 }
 
-function startTrafficCamPopupStream(popupEl, cam) {
-  stopTrafficCamPopupStream();
-  const img = popupEl.querySelector('.traffic-cam-stream');
-  if (!img || !cam) return;
+function setTrafficCamLiveStatus(msg) {
+  const el = $('trafficCamLiveStatus');
+  if (el) el.textContent = msg || '';
+}
+
+function startTrafficCamLiveStream(cam) {
+  stopTrafficCamStream();
+  const img = $('trafficCamLiveImg');
+  if (!img || !cam?.stream) {
+    setTrafficCamLiveStatus('載入失敗；請點「開啟原始影像」');
+    return;
+  }
   let snapshotMode = false;
   const applySnapshot = () => {
+    if (!cam.snapshot) return;
     img.src = `${cam.snapshot}?t=${Date.now()}`;
   };
-  img.onerror = () => {
-    if (snapshotMode) return;
+  const onStreamFail = () => {
+    if (snapshotMode) {
+      setTrafficCamLiveStatus('載入失敗；請點「開啟原始影像」');
+      return;
+    }
     snapshotMode = true;
+    setTrafficCamLiveStatus('快照每5秒更新');
     applySnapshot();
     trafficCamSnapshotTimer = setInterval(applySnapshot, 5000);
   };
+  img.onerror = onStreamFail;
+  img.onload = () => {
+    setTrafficCamLiveStatus(snapshotMode ? '快照每5秒更新' : '即時影像');
+  };
+  setTrafficCamLiveStatus('載入即時影像中…');
   img.src = cam.stream;
+}
+
+function hideTrafficCamLivePanel() {
+  $('trafficCamLivePanel')?.classList.add('hidden');
+  trafficCamSelectedCam = null;
+  stopTrafficCamStream();
+  setTrafficCamLiveStatus('');
+}
+
+function showTrafficCamLivePanel(cam) {
+  const panel = $('trafficCamLivePanel');
+  const titleEl = $('trafficCamLiveTitle');
+  const openLink = $('trafficCamLiveOpen');
+  if (!panel || !titleEl || !cam) return;
+  const label = trafficCamShortLabel(cam);
+  const desc = (cam.desc || '').trim();
+  titleEl.textContent = desc ? `${label} — ${desc}` : label;
+  if (openLink && cam.stream) openLink.href = cam.stream;
+  panel.classList.remove('hidden');
+  startTrafficCamLiveStream(cam);
+}
+
+function scrollTrafficCamLiveIntoView() {
+  if (document.body.classList.contains('fs-map')) return;
+  const live = $('trafficCamLivePanel');
+  if (live && trafficCamOn && !live.classList.contains('hidden')) {
+    live.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    return;
+  }
+  scrollTrafficCamUiIntoView();
+}
+
+function selectTrafficCam(cam) {
+  if (!cam) return;
+  const livePanel = $('trafficCamLivePanel');
+  if (
+    trafficCamSelectedCam?.id &&
+    cam.id &&
+    trafficCamSelectedCam.id === cam.id &&
+    livePanel &&
+    !livePanel.classList.contains('hidden')
+  ) {
+    return;
+  }
+  if (trafficCamSelectedCam?.id && trafficCamSelectedCam.id !== cam.id) {
+    stopTrafficCamStream();
+  }
+  trafficCamSelectedCam = cam;
+  showTrafficCamLivePanel(cam);
+  scrollTrafficCamLiveIntoView();
+}
+
+function openTrafficCamMarkerPopup(camId, attempt = 0) {
+  if (!camId) return;
+  const marker = trafficCamMarkersById.get(camId);
+  if (marker) {
+    requestAnimationFrame(() => {
+      try {
+        marker.openPopup();
+      } catch {
+        /* ignore */
+      }
+    });
+    return;
+  }
+  if (attempt < 4) {
+    setTimeout(() => openTrafficCamMarkerPopup(camId, attempt + 1), 48 * (attempt + 1));
+  }
 }
 
 function buildTrafficCamPopupHtml(cam) {
@@ -1837,9 +1929,7 @@ function buildTrafficCamPopupHtml(cam) {
   return `<div class="traffic-cam-popup-inner">
     <p class="traffic-cam-title"><strong>${road}</strong>${mile ? ` ${mile}` : ''}</p>
     <p class="traffic-cam-desc">${desc}</p>
-    <div class="traffic-cam-media">
-      <img class="traffic-cam-stream" width="300" height="169" alt="即時路況影像" />
-    </div>
+    <p class="traffic-cam-panel-note">即時影像顯示於地圖工具區下方。</p>
     <p class="traffic-cam-open"><a href="${stream}" target="_blank" rel="noopener noreferrer">開啟原始影像</a></p>
     <p class="traffic-cam-attrib">${TRAFFIC_CAM_ATTRIBUTION}</p>
   </div>`;
@@ -1853,16 +1943,23 @@ function bindTrafficCamMarkerPopup(marker, cam) {
     autoPanPaddingBottomRight: L.point(12, 100),
   });
   marker.on('popupopen', () => {
-    const el = marker.getPopup()?.getElement();
-    if (el) startTrafficCamPopupStream(el, cam);
+    selectTrafficCam(cam);
   });
   marker.on('popupclose', () => {
-    stopTrafficCamPopupStream();
+    /* 串流由下方即時影像面板負責 */
   });
 }
 
 function refreshTrafficCamMarkers() {
   if (!map || !trafficCamLayer || !trafficCamData?.cameras?.length) return;
+  if (trafficCamDeferMarkerRefresh) return;
+  let openCamId = /** @type {string|null} */ (null);
+  for (const [id, marker] of trafficCamMarkersById) {
+    if (typeof marker.isPopupOpen === 'function' && marker.isPopupOpen()) {
+      openCamId = id;
+      break;
+    }
+  }
   trafficCamLayer.clearLayers();
   trafficCamMarkersById.clear();
   const zoom = map.getZoom();
@@ -1875,6 +1972,18 @@ function refreshTrafficCamMarkers() {
     trafficCamLayer.addLayer(marker);
     if (cam.id) trafficCamMarkersById.set(cam.id, marker);
     marker.bringToFront();
+  }
+  if (openCamId) {
+    const restored = trafficCamMarkersById.get(openCamId);
+    if (restored) {
+      requestAnimationFrame(() => {
+        try {
+          restored.openPopup();
+        } catch {
+          /* ignore */
+        }
+      });
+    }
   }
 }
 
@@ -1934,24 +2043,32 @@ function updateTrafficCamViewportUi() {
 
 function flyToTrafficCam(cam) {
   if (!map || !cam) return;
+  selectTrafficCam(cam);
   const zoom = Math.max(map.getZoom(), TRAFFIC_CAM_FLY_ZOOM_MIN);
-  const openPopupForCam = () => {
-    const marker = trafficCamMarkersById.get(cam.id);
-    if (marker) {
-      marker.openPopup();
-      return;
-    }
+  trafficCamDeferMarkerRefresh = true;
+  trafficCamFlyPopupOpened = false;
+
+  const finishFlyToCam = () => {
+    if (trafficCamFlyPopupOpened) return;
+    trafficCamFlyPopupOpened = true;
+    trafficCamDeferMarkerRefresh = false;
     refreshTrafficCamMarkers();
     updateTrafficCamViewportUi();
-    trafficCamMarkersById.get(cam.id)?.openPopup();
+    if (cam.id) openTrafficCamMarkerPopup(cam.id);
   };
+
+  map.once('moveend', finishFlyToCam);
   map.flyTo([cam.lat, cam.lon], zoom, { duration: 0.75 });
-  map.once('moveend', openPopupForCam);
+  setTimeout(() => {
+    if (!trafficCamFlyPopupOpened) finishFlyToCam();
+  }, 950);
 }
 
 function onTrafficCamMapViewChange() {
   if (!trafficCamOn) return;
-  refreshTrafficCamMarkers();
+  if (!trafficCamDeferMarkerRefresh) {
+    refreshTrafficCamMarkers();
+  }
   updateTrafficCamViewportUi();
 }
 
@@ -1984,7 +2101,8 @@ function setTrafficCamLayerVisible(visible) {
     }
     updateTrafficCamViewportUi();
   } else {
-    stopTrafficCamPopupStream();
+    hideTrafficCamLivePanel();
+    stopTrafficCamStream();
     map.closePopup();
     if (map.hasLayer(trafficCamLayer)) map.removeLayer(trafficCamLayer);
     trafficCamLayer.clearLayers();
@@ -2162,6 +2280,7 @@ async function bringTrafficCamsTo2dView() {
 function disableTrafficCams() {
   trafficCamOn = false;
   syncTrafficCamButton();
+  hideTrafficCamLivePanel();
   setTrafficCamLayerVisible(false);
   setTrafficCamStatus('');
   $('trafficCamNearestList')?.replaceChildren();
@@ -4071,6 +4190,10 @@ function bindUi() {
     const center = map.getCenter();
     const nearest = nearestTrafficCamsToPoint(trafficCamData.cameras, center.lat, center.lng, 1)[0];
     if (nearest?.cam) flyToTrafficCam(nearest.cam);
+  });
+  $('btnTrafficCamLiveClose')?.addEventListener('click', () => {
+    hideTrafficCamLivePanel();
+    map?.closePopup();
   });
   $('btnSaveMapillaryToken')?.addEventListener('click', () => {
     saveMapillaryToken($('mapillaryToken')?.value || '');
