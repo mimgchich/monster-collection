@@ -268,6 +268,83 @@ export function formatTrafficCamViewportStatus(totalCount, inViewportCount, near
 /** @type {number} zoom >= 此值時顯示單支 📹 標記 */
 export const TRAFFIC_CAM_INDIVIDUAL_ZOOM = 13;
 
+/** Leaflet 路況標記專用 pane 名稱 */
+export const TRAFFIC_CAM_MARKER_PANE = 'trafficCamPane';
+
+/** 高於 Leaflet markerPane(600) 與 tooltipPane(650) */
+export const TRAFFIC_CAM_MARKER_PANE_ZINDEX = 665;
+
+const TRAFFIC_CAM_BADGE_STYLE =
+  'display:flex;align-items:center;justify-content:center;box-sizing:border-box;border-radius:50%;background:linear-gradient(145deg,#fbbf24,#f59e0b);border:3px solid #fff;box-shadow:0 0 0 2px #1e293b,0 3px 12px rgba(0,0,0,0.55);line-height:1;pointer-events:auto;';
+
+/**
+ * @param {boolean} [individual=true]
+ * @returns {string}
+ */
+export function trafficCamLeafletIconClassNames(individual = true) {
+  return individual
+    ? 'leaflet-div-icon traffic-cam-marker traffic-cam-marker-leaflet'
+    : 'leaflet-div-icon traffic-cam-cluster-marker traffic-cam-cluster-marker-leaflet';
+}
+
+/** @returns {string} 2D 單支標記 HTML（inline 樣式，避免 CSS 快取/覆蓋導致不可見） */
+export function trafficCamIndividualMarkerHtml() {
+  return `<span style="${TRAFFIC_CAM_BADGE_STYLE}width:44px;height:44px;font-size:20px;" aria-hidden="true">📹</span>`;
+}
+
+/**
+ * @param {number} count
+ * @returns {string}
+ */
+export function trafficCamClusterMarkerHtml(count) {
+  const n = Math.max(1, count | 0);
+  return `<span style="${TRAFFIC_CAM_BADGE_STYLE}min-width:48px;height:48px;padding:0 8px;font-size:0.78rem;font-weight:800;color:#1e293b;white-space:nowrap;" aria-hidden="true">📹${n}</span>`;
+}
+
+/**
+ * @typedef {{ mode: TrafficCamMapDisplayMode|null, zoom: number, clusterCellDeg: number|null, clusterKeys: string[]|null }} TrafficCamMarkerPlanSnapshot
+ */
+
+/**
+ * 叢集模式是否需要重建標記（單支模式建立後常駐，不因 pan 重建）。
+ * @param {TrafficCamMarkerPlanSnapshot|null} prev
+ * @param {TrafficCamMarkerPlanSnapshot|null} next
+ * @returns {'init'|'mode'|'zoom'|'cell'|'bounds'|null}
+ */
+export function trafficCamMarkerRebuildReason(prev, next) {
+  if (!next || next.mode === 'none') return null;
+  if (!prev || prev.mode == null) return 'init';
+  if (prev.mode !== next.mode) return 'mode';
+  if (next.mode === 'individual') return null;
+  if (prev.zoom !== next.zoom) return 'zoom';
+  if (prev.clusterCellDeg !== next.clusterCellDeg) return 'cell';
+  if (next.mode === 'cluster') {
+    const a = (prev.clusterKeys || []).join('\0');
+    const b = (next.clusterKeys || []).join('\0');
+    if (a !== b) return 'bounds';
+  }
+  return null;
+}
+
+/**
+ * @param {TrafficCamMapDisplayMode} mode
+ * @param {number} zoom
+ * @param {TrafficCamCluster[]} [clusters]
+ * @returns {TrafficCamMarkerPlanSnapshot}
+ */
+export function trafficCamMarkerPlanSnapshot(mode, zoom, clusters = []) {
+  const z = Number(zoom) || 0;
+  if (mode === 'cluster') {
+    const cellDeg = trafficCamGridCellDeg(z);
+    const keys = clusters.map((c) => c.key).sort();
+    return { mode, zoom: z, clusterCellDeg: cellDeg, clusterKeys: keys };
+  }
+  if (mode === 'individual') {
+    return { mode, zoom: z, clusterCellDeg: null, clusterKeys: null };
+  }
+  return { mode: /** @type {TrafficCamMapDisplayMode} */ ('none'), zoom: z, clusterCellDeg: null, clusterKeys: null };
+}
+
 /**
  * @param {number} zoom
  * @returns {number} 網格邊長（度）
@@ -442,7 +519,7 @@ export function buildTrafficCamMapDisplayPlan(cameras, zoom, south, west, north,
  * @param {number} totalCount
  * @param {number} inViewportCount
  * @param {{ cam: TrafficCamLike, distanceM: number }|null|undefined} nearest
- * @param {{ clustered?: boolean, visibleClusterCount?: number, in3d?: boolean }} [opts]
+ * @param {{ clustered?: boolean, visibleClusterCount?: number, in3d?: boolean, mapMarkerCount?: number, markerHint?: string }} [opts]
  */
 export function formatTrafficCamMapMarkerStatus(
   totalCount,
@@ -453,7 +530,13 @@ export function formatTrafficCamMapMarkerStatus(
   const clustered = Boolean(opts.clustered);
   const visibleClusterCount = opts.visibleClusterCount ?? 0;
   const in3d = Boolean(opts.in3d);
+  const mapMarkerCount = opts.mapMarkerCount;
+  const markerHint = opts.markerHint || '';
   let msg = `宜蘭即時路況・畫面內 ${inViewportCount} 支・共 ${totalCount} 支`;
+  if (typeof mapMarkerCount === 'number' && Number.isFinite(mapMarkerCount)) {
+    msg += `・地圖標記 ${mapMarkerCount} 個`;
+  }
+  if (markerHint) msg += `｜${markerHint}`;
   if (clustered) {
     msg += `・群組 ${visibleClusterCount} 個`;
     msg += '｜縮小顯示群組數字，點群組放大，放大後點📹看影像';

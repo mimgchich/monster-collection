@@ -104,6 +104,12 @@ import {
   buildTrafficCamMapDisplayPlan,
   trafficCamClusterClickZoom,
   formatTrafficCamMapMarkerStatus,
+  TRAFFIC_CAM_MARKER_PANE,
+  TRAFFIC_CAM_MARKER_PANE_ZINDEX,
+  trafficCamIndividualMarkerHtml,
+  trafficCamClusterMarkerHtml,
+  trafficCamMarkerRebuildReason,
+  trafficCamMarkerPlanSnapshot,
   TRAIL_PHOTO_ALONG_BEHIND_M,
   TRAIL_PHOTO_ALONG_AHEAD_M,
   TRAIL_PHOTO_MAX_HEADING_DIFF_DEG,
@@ -1018,8 +1024,8 @@ assert(
   'Asakusa 結構化 Nominatim 參數',
 );
 
-assert(appJsSource.includes('路況地圖標記版（1/2）'), 'app.js 含新版本標記');
-assert(appJsSource.includes("ASSET_V = '20270102-18'"), 'app.js ASSET_V 20270102-18');
+assert(appJsSource.includes('路況標記修復版（1/2）'), 'app.js 含新版本標記');
+assert(appJsSource.includes("ASSET_V = '20270102-19'"), 'app.js ASSET_V 20270102-19');
 assert(appJsSource.includes('pickTrailPhotoForRouteDistance'), 'app.js 步道沿路選圖');
 assert(appJsSource.includes('已暫停，照片停在目前位置'), 'app.js 暫停照片文案');
 assert(appJsSource.includes('matchedVariant'), 'app.js geocode 回傳 matchedVariant');
@@ -1045,8 +1051,8 @@ assert(
   appJsSource.includes('TRAIL_SPEED_STORAGE_KEY') || appJsSource.includes(TRAIL_SPEED_STORAGE_KEY),
   'app.js trail speed key',
 );
-assert(indexHtml.includes('路況地圖標記版（1/2）'), 'index.html 含版本標記');
-assert(indexHtml.includes('20270102-18'), 'index.html 靜態資源 v=20270102-18');
+assert(indexHtml.includes('路況標記修復版（1/2）'), 'index.html 含版本標記');
+assert(indexHtml.includes('20270102-19'), 'index.html 靜態資源 v=20270102-19');
 assert(indexHtml.includes('id="btnTrafficCams"'), 'index 含即時路況按鈕');
 assert(indexHtml.includes('id="trafficCamStatus"'), 'index 含路況狀態列');
 assert(indexHtml.includes('id="btnStreetTestTaipei101"'), 'index 台北101探測按鈕');
@@ -1239,7 +1245,20 @@ assert(
   appJsSource.includes('syncTrafficCamMarkersForViewMode'),
   'app.js 2D/3D 切換同步路況標記',
 );
-assert(appJsSource.includes('trafficCamClusterIcon'), 'app.js 路況群組標記');
+assert(
+  appJsSource.includes('trafficCamClusterMarkerHtml') && appJsSource.includes('makeTrafficCamClusterIcon'),
+  'app.js 路況群組標記 inline HTML',
+);
+assert(
+  appJsSource.includes('TRAFFIC_CAM_MARKER_PANE') && appJsSource.includes('ensureTrafficCamPane'),
+  'app.js 路況專用 Leaflet pane',
+);
+assert(
+  appJsSource.includes('trafficCamMarkerRebuildReason') && appJsSource.includes('trafficCamLeafletPlanSnapshot'),
+  'app.js 路況標記生命週期快取',
+);
+assert(appJsSource.includes('setTrafficCamDeferMarkerRefresh'), 'app.js defer 逾時解除');
+assert(appJsSource.includes('maybeRetryTrafficCamMarkers'), 'app.js 標記為 0 自動重試');
 assert(appJsSource.includes('buildTrafficCamMapDisplayPlan'), 'app.js 使用叢集顯示計畫');
 assert(appJsSource.includes('scrollTrafficCamUiIntoView'), 'app.js 路況面板 scrollIntoView');
 assert(
@@ -1344,8 +1363,8 @@ assert(
   'style 路況群組與 3D 標記',
 );
 assert(
-  /iconSize:\s*\[36,\s*36\]/.test(appJsSource) || appJsSource.includes('iconSize: [36, 36]'),
-  '路況標記 iconSize >= 36',
+  /iconSize:\s*\[44,\s*44\]/.test(appJsSource) || appJsSource.includes('iconSize: [44, 44]'),
+  '路況標記 iconSize >= 44',
 );
 assert(appJsSource.includes('zIndexOffset') && appJsSource.includes('TRAFFIC_CAM_MARKER_Z'), '路況 zIndexOffset');
 assert(
@@ -1387,6 +1406,28 @@ assert(
 assert(
   appJsSource.includes('trafficCamDeferMarkerRefresh'),
   'app.js 飛行中延後 marker 重整',
+);
+
+assert(TRAFFIC_CAM_MARKER_PANE === 'trafficCamPane', '路況 pane 名稱');
+assert(TRAFFIC_CAM_MARKER_PANE_ZINDEX >= 650, '路況 pane z-index 高於 marker');
+
+const indHtml = trafficCamIndividualMarkerHtml();
+assert(indHtml.includes('📹') && indHtml.includes('44px'), '單支標記 HTML 含 emoji 與 44px');
+assert(trafficCamClusterMarkerHtml(3).includes('📹3'), '群組標記 HTML');
+
+const snapCluster = trafficCamMarkerPlanSnapshot('cluster', 11, luodongPlanCluster.clusters);
+const snapIndividual = trafficCamMarkerPlanSnapshot('individual', 14, []);
+assert(
+  trafficCamMarkerRebuildReason(snapCluster, snapIndividual) === 'mode',
+  '叢集↔單支 需重建',
+);
+assert(
+  trafficCamMarkerRebuildReason(snapIndividual, snapIndividual) === null,
+  '單支模式 pan 不重建',
+);
+assert(
+  formatTrafficCamMapMarkerStatus(212, 1, luodongFirst, { mapMarkerCount: 212 }).includes('地圖標記 212 個'),
+  '狀態列含地圖標記數',
 );
 assert(
   appJsSource.includes('hideTrafficCamLivePanel'),
