@@ -1104,6 +1104,102 @@ export function shouldRefetchTrailStreet(lastLat, lastLng, lat, lng, thresholdM 
 }
 
 /**
+ * 路線起點是否應使用目前玩家座標（勾選／留空／仍為「目前位置」占位文字）
+ * @param {boolean} startCurrentChecked
+ * @param {string} [rawStartValue]
+ */
+export function routeStartUsesCurrentLocation(startCurrentChecked, rawStartValue) {
+  if (startCurrentChecked) return true;
+  const raw = String(rawStartValue ?? '').trim();
+  if (!raw) return true;
+  if (/^目前位置/.test(raw)) return true;
+  return false;
+}
+
+/**
+ * 路線 geocode 查詢字串（台灣中文地名補上脈絡，不帶 viewbox／不綁目前座標）
+ * @param {string} query
+ */
+export function nominatimRouteSearchQuery(query) {
+  const s = String(query).trim();
+  if (!s) return s;
+  if (
+    /機場|airport|paris|tokyo|osaka|seoul|beijing|shanghai|hong\s*kong|macau|singapore|usa|uk|france|japan|korea/i.test(
+      s,
+    )
+  ) {
+    return s;
+  }
+  if (/[\u4e00-\u9fff]/.test(s) && !/台灣|臺灣|taiwan/i.test(s)) {
+    return `${s}, 台灣`;
+  }
+  return s;
+}
+
+/**
+ * 從使用者輸入擷取 geocode 比對用 token（含常見中文兩字片段）
+ * @param {string} query
+ * @returns {string[]}
+ */
+export function geocodeQueryMatchTokens(query) {
+  const q = String(query).trim();
+  if (!q) return [];
+  const parts = q.split(/[\s,，、/]+/).filter(Boolean);
+  const tokens = new Set();
+  for (const part of parts) {
+    if (part.length >= 2) tokens.add(part);
+    if (/^[\u4e00-\u9fff]+$/.test(part) && part.length > 2) {
+      for (let i = 0; i <= part.length - 2; i += 1) {
+        tokens.add(part.slice(i, i + 2));
+      }
+    }
+  }
+  return [...tokens];
+}
+
+/**
+ * @param {string[]} tokens
+ * @param {{ display_name?: string, importance?: number|string }} result
+ */
+export function scoreNominatimSearchResult(tokens, result) {
+  const name = String(result?.display_name ?? '');
+  const nameLower = name.toLowerCase();
+  let tokenScore = 0;
+  for (const tok of tokens) {
+    const t = tok.toLowerCase();
+    if (t.length >= 2 && nameLower.includes(t)) tokenScore += 10;
+  }
+  let regionBonus = 0;
+  if (/台灣|臺灣|taiwan/i.test(name)) regionBonus += 6;
+  if (/宜蘭|yilan/i.test(name) && tokens.some((t) => /羅東|luodong/i.test(t))) regionBonus += 4;
+  const imp = Number(result?.importance);
+  const importanceScore = Number.isFinite(imp) ? imp : 0;
+  return tokenScore + regionBonus + importanceScore;
+}
+
+/**
+ * Nominatim search 多筆結果時挑最符合查詢 token 與台灣脈絡者
+ * @param {string} query
+ * @param {Array<{ display_name?: string, lat?: string, lon?: string, importance?: number|string }>} results
+ */
+export function pickBestNominatimSearchResult(query, results) {
+  if (!results?.length) return null;
+  if (results.length === 1) return results[0];
+  const tokens = geocodeQueryMatchTokens(query);
+  let best = results[0];
+  let bestScore = scoreNominatimSearchResult(tokens, best);
+  for (let i = 1; i < results.length; i += 1) {
+    const r = results[i];
+    const s = scoreNominatimSearchResult(tokens, r);
+    if (s > bestScore) {
+      bestScore = s;
+      best = r;
+    }
+  }
+  return best;
+}
+
+/**
  * 是否應對新座標發起 reverse geocode（不含請求間隔；間隔見 reverseGeocodeMinIntervalElapsed）
  * @param {{ lastLat?: number|null, lastLng?: number|null, lastAt?: number|null, lat: number, lng: number, now: number }} p
  */

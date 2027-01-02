@@ -29,6 +29,9 @@ import {
   formatSpeedKmh,
   manualSpeedKmh,
   pickCountyLabel,
+  pickBestNominatimSearchResult,
+  nominatimRouteSearchQuery,
+  routeStartUsesCurrentLocation,
   shouldReverseGeocode,
   reverseGeocodeMinIntervalElapsed,
   reverseGeocodeApplyAllowed,
@@ -62,13 +65,13 @@ import {
   normalizeTrailSpeedKmh,
   trailSpeedMps,
   trailSpeedKmh,
-} from './game.js?v=20270102-6';
+} from './game.js?v=20270102-7';
 
 const STORAGE_KEY = 'monster-satellite-v1';
 const MAPILLARY_TOKEN_KEY = 'monster-mapillary-token';
 const MOVE_SPEED_KEY = 'monster-move-speed-multiplier';
-const ASSET_V = '20270102-6';
-const VERSION_LABEL = '步道街景修復版（1/2）';
+const ASSET_V = '20270102-7';
+const VERSION_LABEL = '步道起點修正版（1/2）';
 const TRAIL_MAP_ZOOM_2D = 16;
 const OSRM_ROUTE_BASE = 'https://router.project-osrm.org';
 const NOMINATIM_REVERSE = 'https://nominatim.openstreetmap.org/reverse';
@@ -517,7 +520,7 @@ function requestReverseGeocode(lat, lng, opts = {}) {
   }
   reverseGeocodeSeq += 1;
   const seq = reverseGeocodeSeq;
-  if (!reversePlaceEverSucceeded) {
+  if (!reversePlaceEverSucceeded || force) {
     updateHudPlace('縣市查詢中…');
   }
   reverseGeocodePending = { lat, lng, force, seq };
@@ -565,6 +568,46 @@ function onPlayerPositionChangedForGeocode() {
   }
   clearReverseStopTimer();
   requestReverseGeocode(playerLat, playerLng);
+}
+
+/** 路線規劃成功後：作廢舊 reverse 請求並重查起點縣市（避免 teleport 後仍顯示舊標籤） */
+function resetCountyHudForRouteStart() {
+  reverseGeocodePending = null;
+  lastReverseSuccessLabel = '';
+  reversePlaceEverSucceeded = false;
+  lastReverseQueryLat = null;
+  lastReverseQueryLng = null;
+  lastReverseQueryAt = null;
+  updateHudPlace('縣市查詢中…');
+  requestReverseGeocode(playerLat, playerLng, { force: true });
+}
+
+/** 新路線起點：重設一般街景快取並在開啟街景時自起點重抓 */
+function resetStreetCacheForNewRoute() {
+  streetRequestSeq += 1;
+  streetPending = null;
+  lastStreetQueryLat = null;
+  lastStreetQueryLng = null;
+  lastShownStreetId = null;
+  if (streetViewOn) {
+    clearStreetViewPanel('路線起點街景查詢中…');
+    requestStreetRefresh(playerLat, playerLng, { force: true });
+  }
+}
+
+function shortRouteGeocodeLabel(label, fallback = '') {
+  if (!label) return fallback;
+  const s = String(label);
+  const comma = s.search(/[,，]/);
+  if (comma > 0) return s.slice(0, comma).trim();
+  return s.length > 48 ? `${s.slice(0, 45)}…` : s;
+}
+
+function finalizeRoutePlanAtStart(startPt, endPt) {
+  resetCountyHudForRouteStart();
+  resetStreetCacheForNewRoute();
+  checkMaybeRespawnByDistance();
+  renderNearbyList();
 }
 
 function setStatus(el, msg) {
@@ -2094,15 +2137,21 @@ function syncRouteStartField() {
   input.disabled = useCur;
   if (useCur) {
     input.value = `目前位置（${playerLat.toFixed(5)}, ${playerLng.toFixed(5)}）`;
+  } else if (/^目前位置/.test(input.value.trim())) {
+    input.value = '';
   }
 }
 
 async function geocodeRoutePoint(query, fieldLabel) {
-  const results = await searchNominatim(query, { acceptLanguage: 'zh-TW' });
+  const searchQ = nominatimRouteSearchQuery(query);
+  const results = await searchNominatim(searchQ, { acceptLanguage: 'zh-TW' });
   if (!results?.length) {
     throw new Error(`${fieldLabel}找不到「${query}」，請換關鍵字或改試英文地名。`);
   }
-  const r = results[0];
+  const r = pickBestNominatimSearchResult(query, results);
+  if (!r) {
+    throw new Error(`${fieldLabel}地址解析失敗，請換關鍵字再試。`);
+  }
   const lat = parseFloat(r.lat);
   const lon = parseFloat(r.lon);
   if (!Number.isFinite(lat) || !Number.isFinite(lon)) {
@@ -2223,18 +2272,16 @@ async function onRoutePlan() {
 
   try {
     let startPt;
-    const useCur = $('routeStartCurrent')?.checked || !$('routeStart')?.value.trim();
+    const startRaw = $('routeStart')?.value ?? '';
+    const useCur = routeStartUsesCurrentLocation($('routeStartCurrent')?.checked ?? false, startRaw);
     if (useCur) {
       startPt = { lat: playerLat, lng: playerLng, label: '目前位置' };
     } else {
-      const startQ = $('routeStart')?.value.trim();
-      if (!startQ) {
-        startPt = { lat: playerLat, lng: playerLng, label: '目前位置' };
-      } else {
-        startPt = await geocodeRoutePoint(startQ, '起點：');
-      }
+      const startQ = startRaw.trim();
+      startPt = await geocodeRoutePoint(startQ, '起點：');
     }
     const endPt = await geocodeRoutePoint(endQ, isTrailPlan ? '步道終點：' : '終點：');
+    const routeEndpointsLabel = `${shortRouteGeocodeLabel(startPt.label, '起點')} → ${shortRouteGeocodeLabel(endPt.label, '終點')}`;
 
     if (profile === 'flight') {
       const coords = greatCircleCoords(startPt, endPt);
@@ -2252,14 +2299,13 @@ async function onRoutePlan() {
       markerUsesPlane = false;
       drawRouteOnMaps();
       setPlayerAtRouteDistance(0);
-      checkMaybeRespawnByDistance();
-      renderNearbyList();
+      finalizeRoutePlanAtStart(startPt, endPt);
       syncRouteModeUi();
       const distKm =
         routeTotalM >= 1000 ? `${(routeTotalM / 1000).toFixed(1)} 公里` : `${Math.round(routeTotalM)} 公尺`;
       setStatus(
         'routeStatus',
-        `飛行路線就緒（約 ${distKm}）${nearNote}。按 ▶ 起飛，自動/手動都沿航線飛；1倍約 900 km/h，100倍約 90,000 km/h。`,
+        `飛行路線就緒：${routeEndpointsLabel}（約 ${distKm}）${nearNote}。按 ▶ 起飛，自動/手動都沿航線飛；1倍約 900 km/h，100倍約 90,000 km/h。`,
       );
       updateHudSpeed(0);
       return;
@@ -2289,8 +2335,7 @@ async function onRoutePlan() {
       markerUsesPlane = false;
       drawRouteOnMaps();
       setPlayerAtRouteDistance(0);
-      checkMaybeRespawnByDistance();
-      renderNearbyList();
+      finalizeRoutePlanAtStart(startPt, endPt);
       syncRouteModeUi();
       $('routePanel')?.classList.add('hidden');
       enableTrailStreetUi();
@@ -2303,7 +2348,7 @@ async function onRoutePlan() {
         routeTotalM >= 1000 ? `${(routeTotalM / 1000).toFixed(1)} 公里` : `${Math.round(routeTotalM)} 公尺`;
       setStatus(
         'routeStatus',
-        `步道就緒（${modeLabel}${fallbackNote}，約 ${distKm}）。已自動開始行走，全螢幕街景＋右下角路線地圖。`,
+        `步道就緒：${routeEndpointsLabel}（${modeLabel}${fallbackNote}，約 ${distKm}）。已自動開始行走，全螢幕街景＋右下角路線地圖。`,
       );
       return;
     }
@@ -2338,15 +2383,14 @@ async function onRoutePlan() {
     markerUsesPlane = false;
     drawRouteOnMaps();
     setPlayerAtRouteDistance(0);
-    checkMaybeRespawnByDistance();
-    renderNearbyList();
+    finalizeRoutePlanAtStart(startPt, endPt);
     syncRouteModeUi();
     const distKm =
       routeTotalM >= 1000 ? `${(routeTotalM / 1000).toFixed(1)} 公里` : `${Math.round(routeTotalM)} 公尺`;
     const modeLabel = profile === 'driving' ? '開車' : '步行';
     setStatus(
       'routeStatus',
-      `路線就緒（${modeLabel}，約 ${distKm}）。按「▶ 自動前進」或方向鍵沿路線走；結束請按「結束路線」。`,
+      `路線就緒：${routeEndpointsLabel}（${modeLabel}，約 ${distKm}）。按「▶ 自動前進」或方向鍵沿路線走；結束請按「結束路線」。`,
     );
     updateHudSpeed(0);
   } catch (err) {

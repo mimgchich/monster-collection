@@ -37,6 +37,9 @@ import {
   manualSpeedKmh,
   formatSpeedKmh,
   pickCountyLabel,
+  pickBestNominatimSearchResult,
+  routeStartUsesCurrentLocation,
+  nominatimRouteSearchQuery,
   shouldReverseGeocode,
   reverseGeocodeMinIntervalElapsed,
   REVERSE_GEO_MIN_REQUEST_INTERVAL_MS,
@@ -674,14 +677,51 @@ const sorted = sortTrailImagesByPosition(
 );
 assert(sorted[0].image.id === 'y', 'sort 最近優先');
 
-assert(appJsSource.includes('步道街景修復版（1/2）'), 'app.js 含新版本標記');
-assert(appJsSource.includes("ASSET_V = '20270102-6'"), 'app.js ASSET_V 20270102-6');
+const luodongMocks = [
+  {
+    display_name: '羅東車站前行廣場, 台北市中正區, 臺灣',
+    lat: '25.046',
+    lon: '121.517',
+    importance: 0.55,
+  },
+  {
+    display_name: '羅東車站, 中正南路, 館前里, 羅東鎮, 宜蘭縣, 台灣',
+    lat: '24.6780',
+    lon: '121.7732',
+    importance: 0.52,
+  },
+];
+const pickedLuodong = pickBestNominatimSearchResult('羅東火車站', luodongMocks);
+assert(pickedLuodong.lat === '24.6780', 'geocode pick 宜蘭羅東優先於台北錯誤筆');
+
+assert(!routeStartUsesCurrentLocation(false, '羅東火車站'), '有輸入起點則非目前位置');
+assert(routeStartUsesCurrentLocation(false, ''), '起點留空用目前位置');
+assert(routeStartUsesCurrentLocation(false, '目前位置（25.0, 121.5）'), '占位目前位置視同留空');
+assert(routeStartUsesCurrentLocation(true, '羅東火車站'), '勾選起點用目前位置');
+
+assert(nominatimRouteSearchQuery('羅東火車站').includes('台灣'), '中文路線查詢補台灣');
+assert(!nominatimRouteSearchQuery('Tokyo').includes('台灣'), '國外地名不強加台灣');
+
+assert(appJsSource.includes('步道起點修正版（1/2）'), 'app.js 含新版本標記');
+assert(appJsSource.includes("ASSET_V = '20270102-7'"), 'app.js ASSET_V 20270102-7');
+assert(appJsSource.includes('resetCountyHudForRouteStart'), 'app.js 路線起點重設縣市 HUD');
+assert(appJsSource.includes('pickBestNominatimSearchResult'), 'app.js 使用 geocode 挑選');
+assert(
+  /finalizeRoutePlanAtStart\([\s\S]*?resetCountyHudForRouteStart\([\s\S]*?resetStreetCacheForNewRoute/.test(
+    appJsSource,
+  ),
+  'finalizeRoutePlanAtStart 含縣市與街景重設',
+);
+assert(
+  /setPlayerAtRouteDistance\(0\)[\s\S]{0,400}finalizeRoutePlanAtStart/.test(appJsSource),
+  '路線規劃成功後 setPlayerAtRouteDistance 接 finalizeRoutePlanAtStart',
+);
 assert(
   appJsSource.includes('TRAIL_SPEED_STORAGE_KEY') || appJsSource.includes(TRAIL_SPEED_STORAGE_KEY),
   'app.js trail speed key',
 );
-assert(indexHtml.includes('步道街景修復版（1/2）'), 'index.html 含版本標記');
-assert(indexHtml.includes('20270102-6'), 'index.html 靜態資源 v=20270102-6');
+assert(indexHtml.includes('步道起點修正版（1/2）'), 'index.html 含版本標記');
+assert(indexHtml.includes('20270102-7'), 'index.html 靜態資源 v=20270102-7');
 assert(indexHtml.includes('id="trailStreetDebug"'), 'index 步道診斷列');
 assert(indexHtml.includes('trail-photo-stage'), 'index 街景全螢幕舞台');
 assert(indexHtml.includes('trail-status-overlay'), 'index 狀態疊層');
