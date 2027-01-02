@@ -38,6 +38,7 @@ import {
   pickCountyLabel,
   pickBestNominatimSearchResult,
   nominatimRouteSearchQuery,
+  nominatimSearchVariants,
   routeStartUsesCurrentLocation,
   shouldReverseGeocode,
   reverseGeocodeMinIntervalElapsed,
@@ -73,13 +74,14 @@ import {
   normalizeTrailSpeedKmh,
   trailSpeedMps,
   trailSpeedKmh,
-} from './game.js?v=20270102-9';
+} from './game.js?v=20270102-10';
 
 const STORAGE_KEY = 'monster-satellite-v1';
 const MAPILLARY_TOKEN_KEY = 'monster-mapillary-token';
 const MOVE_SPEED_KEY = 'monster-move-speed-multiplier';
-const ASSET_V = '20270102-9';
-const VERSION_LABEL = '步道照片對位版（1/2）';
+const ASSET_V = '20270102-10';
+const VERSION_LABEL = '地址搜尋版（1/2）';
+const NOMINATIM_SEARCH_INTERVAL_MS = 1100;
 const TRAIL_MAP_ZOOM_2D = 16;
 const OSRM_ROUTE_BASE = 'https://router.project-osrm.org';
 const NOMINATIM_REVERSE = 'https://nominatim.openstreetmap.org/reverse';
@@ -2405,22 +2407,46 @@ function syncRouteStartField() {
   }
 }
 
-async function geocodeRoutePoint(query, fieldLabel) {
-  const searchQ = nominatimRouteSearchQuery(query);
-  const results = await searchNominatim(searchQ, { acceptLanguage: 'zh-TW' });
-  if (!results?.length) {
-    throw new Error(`${fieldLabel}找不到「${query}」，請換關鍵字或改試英文地名。`);
+function nominatimSearchWait(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function routeGeocodeMatchNote(startPt, endPt, startUsesCurrent) {
+  const bits = [];
+  if (!startUsesCurrent && startPt.matchedVariant) {
+    bits.push(`起點以「${startPt.matchedVariant}」找到`);
   }
-  const r = pickBestNominatimSearchResult(query, results);
-  if (!r) {
-    throw new Error(`${fieldLabel}地址解析失敗，請換關鍵字再試。`);
+  if (endPt.matchedVariant) {
+    bits.push(`終點以「${endPt.matchedVariant}」找到`);
   }
-  const lat = parseFloat(r.lat);
-  const lon = parseFloat(r.lon);
-  if (!Number.isFinite(lat) || !Number.isFinite(lon)) {
-    throw new Error(`${fieldLabel}地址解析失敗，請換關鍵字再試。`);
+  return bits.length ? ` ${bits.join('；')}。` : '';
+}
+
+async function geocodeRoutePoint(query, fieldLabel, onAttempt) {
+  const variants = nominatimSearchVariants(query);
+  if (!variants.length) {
+    throw new Error(`${fieldLabel}請輸入地址或地標。`);
   }
-  return { lat, lng: lon, label: r.display_name };
+  for (let i = 0; i < variants.length; i += 1) {
+    if (i > 0) await nominatimSearchWait(NOMINATIM_SEARCH_INTERVAL_MS);
+    const variant = variants[i];
+    if (onAttempt) onAttempt(variant.label);
+    const results = await searchNominatim(variant.q ?? '', {
+      acceptLanguage: 'zh-TW',
+      params: variant.params,
+    });
+    if (!results?.length) continue;
+    const r = pickBestNominatimSearchResult(query, results);
+    if (!r) continue;
+    const lat = parseFloat(r.lat);
+    const lon = parseFloat(r.lon);
+    if (!Number.isFinite(lat) || !Number.isFinite(lon)) continue;
+    const matchedQuery = variant.q ?? JSON.stringify(variant.params);
+    return { lat, lng: lon, label: r.display_name, matchedVariant: variant.label, matchedQuery };
+  }
+  throw new Error(
+    `${fieldLabel}找不到「${query}」。已嘗試簡化地址與路口關鍵字仍無結果，請改試「路名＋鄉鎮」或只輸入地標名稱。`,
+  );
 }
 
 function osrmErrorMessage(json, httpOk, { isTrail = false } = {}) {
@@ -2533,6 +2559,10 @@ async function onRoutePlan() {
   if (planBtn) planBtn.disabled = true;
   setStatus('routeStatus', isTrailPlan ? '🥾 步道規劃中…' : '規劃中…');
 
+  const reportGeocodeAttempt = (which) => (label) => {
+    setStatus('routeStatus', `${which}搜尋中：${label}…`);
+  };
+
   try {
     let startPt;
     const startRaw = $('routeStart')?.value ?? '';
@@ -2541,9 +2571,14 @@ async function onRoutePlan() {
       startPt = { lat: playerLat, lng: playerLng, label: '目前位置' };
     } else {
       const startQ = startRaw.trim();
-      startPt = await geocodeRoutePoint(startQ, '起點：');
+      startPt = await geocodeRoutePoint(startQ, '起點：', reportGeocodeAttempt('起點'));
     }
-    const endPt = await geocodeRoutePoint(endQ, isTrailPlan ? '步道終點：' : '終點：');
+    const endPt = await geocodeRoutePoint(
+      endQ,
+      isTrailPlan ? '步道終點：' : '終點：',
+      reportGeocodeAttempt(isTrailPlan ? '步道終點' : '終點'),
+    );
+    const geocodeNote = routeGeocodeMatchNote(startPt, endPt, useCur);
     const routeEndpointsLabel = `${shortRouteGeocodeLabel(startPt.label, '起點')} → ${shortRouteGeocodeLabel(endPt.label, '終點')}`;
 
     if (profile === 'flight') {
@@ -2568,7 +2603,7 @@ async function onRoutePlan() {
         routeTotalM >= 1000 ? `${(routeTotalM / 1000).toFixed(1)} 公里` : `${Math.round(routeTotalM)} 公尺`;
       setStatus(
         'routeStatus',
-        `飛行路線就緒：${routeEndpointsLabel}（約 ${distKm}）${nearNote}。按 ▶ 起飛，自動/手動都沿航線飛；1倍約 900 km/h，100倍約 90,000 km/h。`,
+        `飛行路線就緒：${routeEndpointsLabel}（約 ${distKm}）${nearNote}。${geocodeNote}按 ▶ 起飛，自動/手動都沿航線飛；1倍約 900 km/h，100倍約 90,000 km/h。`,
       );
       updateHudSpeed(0);
       return;
@@ -2611,7 +2646,7 @@ async function onRoutePlan() {
         routeTotalM >= 1000 ? `${(routeTotalM / 1000).toFixed(1)} 公里` : `${Math.round(routeTotalM)} 公尺`;
       setStatus(
         'routeStatus',
-        `步道就緒：${routeEndpointsLabel}（${modeLabel}${fallbackNote}，約 ${distKm}）。已自動開始行走，全螢幕街景＋右下角路線地圖。`,
+        `步道就緒：${routeEndpointsLabel}（${modeLabel}${fallbackNote}，約 ${distKm}）。${geocodeNote}已自動開始行走，全螢幕街景＋右下角路線地圖。`,
       );
       return;
     }
@@ -2653,7 +2688,7 @@ async function onRoutePlan() {
     const modeLabel = profile === 'driving' ? '開車' : '步行';
     setStatus(
       'routeStatus',
-      `路線就緒：${routeEndpointsLabel}（${modeLabel}，約 ${distKm}）。按「▶ 自動前進」或方向鍵沿路線走；結束請按「結束路線」。`,
+      `路線就緒：${routeEndpointsLabel}（${modeLabel}，約 ${distKm}）。${geocodeNote}按「▶ 自動前進」或方向鍵沿路線走；結束請按「結束路線」。`,
     );
     updateHudSpeed(0);
   } catch (err) {
@@ -3381,7 +3416,14 @@ async function searchNominatim(q, options = {}) {
   const url = new URL('https://nominatim.openstreetmap.org/search');
   url.searchParams.set('format', 'json');
   url.searchParams.set('limit', '5');
-  url.searchParams.set('q', q);
+  if (q) url.searchParams.set('q', q);
+  const extra = options.params;
+  if (extra && typeof extra === 'object') {
+    for (const [key, val] of Object.entries(extra)) {
+      const v = String(val ?? '').trim();
+      if (v) url.searchParams.set(key, v);
+    }
+  }
   if (options.acceptLanguage) {
     url.searchParams.set('accept-language', options.acceptLanguage);
   }

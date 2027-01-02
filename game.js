@@ -1521,6 +1521,295 @@ export function nominatimRouteSearchQuery(query) {
 }
 
 /**
+ * 全形數字轉半形、去除開頭郵遞區號、壓縮空白
+ * @param {string} query
+ */
+export function normalizeTaiwanAddressInput(query) {
+  let s = String(query).trim();
+  s = s.replace(/[０-９]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) - 0xfee0));
+  s = s.replace(/\u3000/g, ' ').replace(/\s+/g, '');
+  s = s.replace(/^\d{3,6}/, '');
+  return s.trim();
+}
+
+const TW_MUNICIPALITIES =
+  /^(台北市|臺北市|新北市|桃園市|台中市|臺中市|台南市|臺南市|高雄市|基隆市|新竹市|嘉義市)/;
+
+/**
+ * @typedef {Object} TaiwanAddressParts
+ * @property {boolean} isTaiwanStyle
+ * @property {boolean} isIntersection
+ * @property {string|null} county
+ * @property {string|null} town
+ * @property {string|null} village
+ * @property {string|null} street
+ * @property {string|null} streetWithNumber
+ * @property {string|null} number
+ * @property {string[]|null} roads
+ * @property {string} normalized
+ */
+
+/**
+ * 解析台灣地址部件（含路口）
+ * @param {string} query
+ * @returns {TaiwanAddressParts}
+ */
+export function parseTaiwanAddress(query) {
+  const normalized = normalizeTaiwanAddressInput(query);
+  const base = {
+    isTaiwanStyle: false,
+    isIntersection: false,
+    county: null,
+    town: null,
+    village: null,
+    street: null,
+    streetWithNumber: null,
+    number: null,
+    roads: null,
+    normalized,
+  };
+  if (!normalized) return base;
+
+  let s = normalized;
+  let county = null;
+  let town = null;
+  let village = null;
+
+  const countyCounty = s.match(/^(.+?縣)/);
+  if (countyCounty) {
+    county = countyCounty[1];
+    s = s.slice(county.length);
+  } else {
+    const muni = s.match(TW_MUNICIPALITIES);
+    if (muni) {
+      county = muni[1];
+      s = s.slice(county.length);
+    }
+  }
+
+  const townM = s.match(/^(.+?(?:鎮|鄉|區|市))/);
+  if (townM) {
+    town = townM[1];
+    s = s.slice(town.length);
+  }
+
+  const villM = s.match(/^(.+?(?:里|村|鄰))/);
+  if (villM) {
+    village = villM[1];
+    s = s.slice(village.length);
+  }
+
+  const roadTail = /(?:路|街|大道)/;
+  const interM = s.match(/^(.+?(?:路|街|大道))(?:與|和|[×xX])(.+?(?:路|街|大道))(?:口)?$/);
+  if (interM) {
+    const roads = [interM[1], interM[2]];
+    return {
+      ...base,
+      isTaiwanStyle: true,
+      isIntersection: true,
+      county,
+      town,
+      village,
+      roads,
+      normalized,
+    };
+  }
+
+  const streetM = s.match(/^(.+?(?:路|街|大道))(\d+號?)?$/);
+  if (streetM) {
+    const street = streetM[1];
+    const numRaw = streetM[2] || null;
+    const number = numRaw ? numRaw.replace(/號$/, '') : null;
+    const streetWithNumber = number ? `${street}${number}號` : street;
+    return {
+      ...base,
+      isTaiwanStyle: true,
+      county,
+      town,
+      village,
+      street,
+      streetWithNumber,
+      number,
+      normalized,
+    };
+  }
+
+  const taiwanHint =
+    !!county ||
+    !!town ||
+    /[縣市鎮鄉區里村]/.test(normalized) ||
+    (/[\u4e00-\u9fff]/.test(normalized) && roadTail.test(normalized));
+
+  return {
+    ...base,
+    isTaiwanStyle: taiwanHint,
+    county,
+    town,
+    village,
+    normalized,
+  };
+}
+
+/**
+ * @typedef {Object} NominatimSearchVariant
+ * @property {string} label
+ * @property {string} [q]
+ * @property {Record<string, string>} [params]
+ */
+
+const NOMINATIM_VARIANT_MAX = 8;
+
+/**
+ * @param {NominatimSearchVariant[]} list
+ * @param {Set<string>} seen
+ * @param {NominatimSearchVariant} variant
+ */
+function pushNominatimVariant(list, seen, variant) {
+  if (list.length >= NOMINATIM_VARIANT_MAX) return;
+  const key = variant.q
+    ? `q:${variant.q}`
+    : `p:${Object.keys(variant.params || {})
+        .sort()
+        .map((k) => `${k}=${variant.params[k]}`)
+        .join('&')}`;
+  if (seen.has(key)) return;
+  seen.add(key);
+  list.push(variant);
+}
+
+/**
+ * @param {{ county?: string|null, town?: string|null }} admin
+ */
+function adminCommaTail(admin) {
+  const parts = [];
+  if (admin.town) parts.push(admin.town);
+  if (admin.county) parts.push(admin.county);
+  parts.push('台灣');
+  return parts.join(', ');
+}
+
+/**
+ * 由精確到寬鬆的 Nominatim 嘗試清單（約最多 8 項）
+ * @param {string} query
+ * @returns {NominatimSearchVariant[]}
+ */
+export function nominatimSearchVariants(query) {
+  const raw = String(query).trim();
+  if (!raw) return [];
+
+  const foreignSkipTaiwan =
+    /機場|airport|paris|tokyo|osaka|seoul|beijing|shanghai|hong\s*kong|macau|singapore|usa|uk|france|japan|korea/i.test(
+      raw,
+    );
+
+  if (foreignSkipTaiwan) {
+    return [{ label: '原查詢', q: nominatimRouteSearchQuery(raw) }];
+  }
+
+  const parts = parseTaiwanAddress(raw);
+  const list = [];
+  const seen = new Set();
+  const admin = { county: parts.county, town: parts.town };
+
+  if (!parts.isTaiwanStyle) {
+    pushNominatimVariant(list, seen, { label: '原查詢', q: nominatimRouteSearchQuery(raw) });
+    return list;
+  }
+
+  if (parts.isIntersection && parts.roads?.length === 2) {
+    const [r1, r2] = parts.roads;
+    const tail = adminCommaTail(admin);
+    pushNominatimVariant(list, seen, {
+      label: `${r1} ${r2}`,
+      q: tail ? `${r1} ${r2}, ${tail}` : nominatimRouteSearchQuery(`${r1} ${r2}`),
+    });
+    pushNominatimVariant(list, seen, {
+      label: `${r1}與${r2}`,
+      q: tail ? `${r1}與${r2}, ${tail}` : nominatimRouteSearchQuery(`${r1}與${r2}`),
+    });
+    pushNominatimVariant(list, seen, {
+      label: '完整路口描述',
+      q: nominatimRouteSearchQuery(parts.normalized),
+    });
+    if (admin.town || admin.county) {
+      pushNominatimVariant(list, seen, {
+        label: r1,
+        q: `${r1}, ${adminCommaTail(admin)}`,
+      });
+      pushNominatimVariant(list, seen, {
+        label: r2,
+        q: `${r2}, ${adminCommaTail(admin)}`,
+      });
+    }
+    if (admin.town && admin.county) {
+      pushNominatimVariant(list, seen, {
+        label: `結構化（${r1}）`,
+        params: { street: r1, city: admin.town, county: admin.county, country: '台灣' },
+      });
+    }
+    return list;
+  }
+
+  if (parts.street) {
+    const { street, streetWithNumber, village } = parts;
+    const noVillage =
+      [parts.county, parts.town, streetWithNumber].filter(Boolean).join('') || parts.normalized;
+    const noNumber = [parts.county, parts.town, street].filter(Boolean).join('');
+    const roadAdminQ = `${street}, ${adminCommaTail(admin)}`;
+
+    pushNominatimVariant(list, seen, {
+      label: '完整地址',
+      q: nominatimRouteSearchQuery(parts.normalized),
+    });
+    if (village) {
+      pushNominatimVariant(list, seen, {
+        label: '省略里村鄰',
+        q: nominatimRouteSearchQuery(noVillage),
+      });
+    }
+    if (parts.number) {
+      pushNominatimVariant(list, seen, {
+        label: `僅路名（${street}）`,
+        q: nominatimRouteSearchQuery(noNumber),
+      });
+    }
+    if (admin.town || admin.county) {
+      pushNominatimVariant(list, seen, {
+        label: `路名＋行政區（${street}）`,
+        q: roadAdminQ,
+      });
+    }
+    if (admin.town && admin.county) {
+      pushNominatimVariant(list, seen, {
+        label: `結構化（${streetWithNumber || street}）`,
+        params: {
+          street: streetWithNumber || street,
+          city: admin.town,
+          county: admin.county,
+          country: '台灣',
+        },
+      });
+      if (parts.number) {
+        pushNominatimVariant(list, seen, {
+          label: `結構化路名（${street}）`,
+          params: { street, city: admin.town, county: admin.county, country: '台灣' },
+        });
+      }
+    }
+    return list;
+  }
+
+  pushNominatimVariant(list, seen, { label: '原查詢', q: nominatimRouteSearchQuery(raw) });
+  if (parts.normalized !== raw) {
+    pushNominatimVariant(list, seen, {
+      label: '去除郵遞區號',
+      q: nominatimRouteSearchQuery(parts.normalized),
+    });
+  }
+  return list;
+}
+
+/**
  * 從使用者輸入擷取 geocode 比對用 token（含常見中文兩字片段）
  * @param {string} query
  * @returns {string[]}

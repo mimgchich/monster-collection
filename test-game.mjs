@@ -48,6 +48,9 @@ import {
   pickBestNominatimSearchResult,
   routeStartUsesCurrentLocation,
   nominatimRouteSearchQuery,
+  normalizeTaiwanAddressInput,
+  parseTaiwanAddress,
+  nominatimSearchVariants,
   shouldReverseGeocode,
   reverseGeocodeMinIntervalElapsed,
   REVERSE_GEO_MIN_REQUEST_INTERVAL_MS,
@@ -891,8 +894,43 @@ assert(routeStartUsesCurrentLocation(true, '羅東火車站'), '勾選起點用�
 assert(nominatimRouteSearchQuery('羅東火車站').includes('台灣'), '中文路線查詢補台灣');
 assert(!nominatimRouteSearchQuery('Tokyo').includes('台灣'), '國外地名不強加台灣');
 
-assert(appJsSource.includes('步道照片對位版（1/2）'), 'app.js 含新版本標記');
-assert(appJsSource.includes("ASSET_V = '20270102-9'"), 'app.js ASSET_V 20270102-9');
+assert(normalizeTaiwanAddressInput('265宜蘭縣羅東鎮') === '宜蘭縣羅東鎮', '正規化去郵遞區號');
+assert(normalizeTaiwanAddressInput('２６５宜蘭縣') === '宜蘭縣', '全形數字轉半形並去區號');
+
+const addr190 = parseTaiwanAddress('265宜蘭縣羅東鎮羅莊里站東路190號');
+assert(addr190.county === '宜蘭縣' && addr190.town === '羅東鎮' && addr190.village === '羅莊里', '地址行政區與里');
+assert(addr190.street === '站東路' && addr190.number === '190', '地址路名與門牌');
+
+const addrCross = parseTaiwanAddress('265宜蘭縣羅東鎮興東路與民權路口');
+assert(addrCross.isIntersection && addrCross.roads?.[0] === '興東路' && addrCross.roads?.[1] === '民權路', '路口拆分兩路');
+
+const variants190 = nominatimSearchVariants('265宜蘭縣羅東鎮羅莊里站東路190號');
+const labels190 = variants190.map((v) => v.label);
+const q190 = variants190.map((v) => v.q).filter(Boolean).join('|');
+assert(labels190.includes('完整地址') && labels190.includes('省略里村鄰'), '門牌地址含完整與去里');
+assert(labels190.some((l) => l.includes('僅路名')), '門牌地址含去號');
+assert(labels190.some((l) => l.includes('路名＋行政區')), '門牌地址含路名加行政區');
+assert(q190.includes('宜蘭縣羅東鎮站東路190號'), 'variant 去郵遞區號完整串');
+assert(variants190.some((v) => v.params?.street && v.params.city === '羅東鎮'), '門牌地址含結構化參數');
+assert(variants190.length <= 8, '門牌 variant 上限 8');
+
+const variantsCross = nominatimSearchVariants('265宜蘭縣羅東鎮興東路與民權路口');
+assert(variantsCross.some((v) => v.q?.includes('興東路') && v.q?.includes('民權路')), '路口雙路名查詢');
+assert(variantsCross.some((v) => v.q?.includes('興東路與民權路')), '路口與字串查詢');
+assert(variantsCross.some((v) => v.label === '興東路' || v.q?.startsWith('興東路,')), '路口單路 fallback');
+assert(variantsCross.some((v) => v.params?.street === '興東路' && v.params.city === '羅東鎮'), '路口結構化');
+
+assert(nominatimSearchVariants('羅東火車站').length <= 3, '地標不產生過多變體');
+assert(nominatimSearchVariants('Tokyo').length === 1, '國外單一 variant');
+assert(!nominatimSearchVariants('Tokyo')[0].q?.includes('台灣'), '國外 variant 不補台灣');
+
+assert(appJsSource.includes('地址搜尋版（1/2）'), 'app.js 含新版本標記');
+assert(appJsSource.includes("ASSET_V = '20270102-10'"), 'app.js ASSET_V 20270102-10');
+assert(appJsSource.includes('matchedVariant'), 'app.js geocode 回傳 matchedVariant');
+assert(
+  appJsSource.includes('NOMINATIM_SEARCH_INTERVAL_MS') || appJsSource.includes('1100'),
+  'app.js Nominatim 請求間隔',
+);
 assert(appJsSource.includes('selectTrailRoutePhotos'), 'app.js 步道路線選圖');
 assert(appJsSource.includes('btnStreetTestTaipei101'), 'app.js 台北101探測按鈕');
 assert(appJsSource.includes('resetCountyHudForRouteStart'), 'app.js 路線起點重設縣市 HUD');
@@ -911,8 +949,8 @@ assert(
   appJsSource.includes('TRAIL_SPEED_STORAGE_KEY') || appJsSource.includes(TRAIL_SPEED_STORAGE_KEY),
   'app.js trail speed key',
 );
-assert(indexHtml.includes('步道照片對位版（1/2）'), 'index.html 含版本標記');
-assert(indexHtml.includes('20270102-9'), 'index.html 靜態資源 v=20270102-9');
+assert(indexHtml.includes('地址搜尋版（1/2）'), 'index.html 含版本標記');
+assert(indexHtml.includes('20270102-10'), 'index.html 靜態資源 v=20270102-10');
 assert(indexHtml.includes('id="btnStreetTestTaipei101"'), 'index 台北101探測按鈕');
 assert(indexHtml.includes('id="streetProbeResult"'), 'index 探測結果區');
 assert(indexHtml.includes('id="trailStreetDebug"'), 'index 步道診斷列');
