@@ -80,6 +80,13 @@ import {
   nearestTrafficCamsToPoint,
   buildTrafficCamMapDisplayPlan,
   formatTrafficCamMapMarkerStatus,
+  parseFreewayCctvXml,
+  mergeTrafficCams,
+  trafficCamAttribution,
+  trafficCamSnapshotUrlWithCacheBuster,
+  FREEWAY_CCTV_XML_URL,
+  TRAFFIC_CAM_ATTRIBUTION_PROVINCIAL,
+  TRAFFIC_CAM_ATTRIBUTION_FREEWAY,
   trafficCamClusterClickZoom,
   TRAFFIC_CAM_MARKER_PANE,
   TRAFFIC_CAM_MARKER_PANE_ZINDEX,
@@ -102,18 +109,19 @@ import {
   upsertCameraRecord,
   removeCameraRecordAt,
   formatCameraRecordCoordsLine,
-} from './game.js?v=20270102-20';
+} from './game.js?v=20270102-21';
 
 const STORAGE_KEY = 'monster-satellite-v1';
 const MAPILLARY_TOKEN_KEY = 'monster-mapillary-token';
 const MOVE_SPEED_KEY = 'monster-move-speed-multiplier';
-const ASSET_V = '20270102-20';
-const VERSION_LABEL = '紀錄版（1/2）';
+const ASSET_V = '20270102-21';
+const VERSION_LABEL = '交流道攝影機版（1/2）';
 const TRAFFIC_CAM_MARKER_Z = 800;
 const TRAFFIC_CAM_DEFER_MAX_MS = 2500;
 const TRAFFIC_CAM_FLY_ZOOM_MIN = 15;
 const TRAFFIC_CAM_JSON = `cameras-yilan.json?v=${ASSET_V}`;
-const TRAFFIC_CAM_ATTRIBUTION = '影像：交通部公路局（政府資料開放授權條款第1版）';
+const TRAFFIC_CAM_ATTRIBUTION_BOTH = `${TRAFFIC_CAM_ATTRIBUTION_PROVINCIAL}；${TRAFFIC_CAM_ATTRIBUTION_FREEWAY}`;
+const FREEWAY_CCTV_XML_FETCH_MS = 15000;
 const NOMINATIM_SEARCH_INTERVAL_MS = 1100;
 const TRAIL_MAP_ZOOM_2D = 16;
 const OSRM_ROUTE_BASE = 'https://router.project-osrm.org';
@@ -2023,7 +2031,7 @@ function startTrafficCamLiveStream(cam) {
   let snapshotMode = false;
   const applySnapshot = () => {
     if (!cam.snapshot) return;
-    img.src = `${cam.snapshot}?t=${Date.now()}`;
+    img.src = trafficCamSnapshotUrlWithCacheBuster(cam.snapshot, Date.now());
   };
   const onStreamFail = () => {
     if (snapshotMode) {
@@ -2048,6 +2056,7 @@ function hideTrafficCamLivePanel() {
   trafficCamSelectedCam = null;
   stopTrafficCamStream();
   setTrafficCamLiveStatus('');
+  setTrafficCamLiveAttrib(null);
 }
 
 function showTrafficCamLivePanel(cam) {
@@ -2060,7 +2069,14 @@ function showTrafficCamLivePanel(cam) {
   titleEl.textContent = desc ? `${label} — ${desc}` : label;
   if (openLink && cam.stream) openLink.href = cam.stream;
   panel.classList.remove('hidden');
+  setTrafficCamLiveAttrib(cam);
   startTrafficCamLiveStream(cam);
+}
+
+function setTrafficCamLiveAttrib(cam) {
+  const el = $('trafficCamLiveAttrib');
+  if (!el) return;
+  el.textContent = cam ? trafficCamAttribution(cam) : TRAFFIC_CAM_ATTRIBUTION_BOTH;
 }
 
 function scrollTrafficCamLiveIntoView() {
@@ -2121,7 +2137,7 @@ function buildTrafficCamPopupHtml(cam) {
     <p class="traffic-cam-desc">${desc}</p>
     <p class="traffic-cam-panel-note">即時影像顯示於地圖工具區下方。</p>
     <p class="traffic-cam-open"><a href="${stream}" target="_blank" rel="noopener noreferrer">開啟原始影像</a></p>
-    <p class="traffic-cam-attrib">${TRAFFIC_CAM_ATTRIBUTION}</p>
+    <p class="traffic-cam-attrib">${htmlEscape(trafficCamAttribution(cam))}</p>
   </div>`;
 }
 
@@ -2361,14 +2377,29 @@ function renderTrafficCamNearestList() {
   }
 }
 
+function trafficCamCompositionLabel() {
+  const provincial = trafficCamData?.provincialCount ?? 0;
+  const freeway = trafficCamData?.freewayCount ?? 0;
+  if (!provincial && !freeway) return '';
+  return `省道${provincial}＋國道${freeway}`;
+}
+
 function buildTrafficCamStatusMessage(extra = {}) {
   const total = trafficCamData?.count ?? trafficCamData?.cameras?.length ?? 0;
+  const compositionLabel = trafficCamCompositionLabel();
+  const freewayLoadFailed = Boolean(trafficCamData?.freewayLoadFailed);
   if (!trafficCamData?.cameras?.length) {
-    return `宜蘭即時路況 ${total} 支`;
+    let msg = `宜蘭即時路況 ${total} 支`;
+    if (compositionLabel) msg += `（${compositionLabel}）`;
+    if (freewayLoadFailed) msg += '｜國道清單載入失敗（省道仍可用）';
+    return msg;
   }
   const view = getTrafficCamMapViewState();
   if (!view) {
-    return `宜蘭即時路況 ${total} 支`;
+    let msg = `宜蘭即時路況 ${total} 支`;
+    if (compositionLabel) msg += `（${compositionLabel}）`;
+    if (freewayLoadFailed) msg += '｜國道清單載入失敗（省道仍可用）';
+    return msg;
   }
   const plan = buildTrafficCamMapDisplayPlan(
     trafficCamData.cameras,
@@ -2393,6 +2424,8 @@ function buildTrafficCamStatusMessage(extra = {}) {
     in3d: Boolean(view3d && map3dReady),
     mapMarkerCount,
     markerHint: extra.markerHint || '',
+    compositionLabel,
+    freewayLoadFailed,
   });
 }
 
@@ -2632,6 +2665,29 @@ function showTrafficCamOptimisticUi(loadingStatus) {
   scrollTrafficCamUiIntoView();
 }
 
+async function fetchFreewayCctvList(parentSignal) {
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), FREEWAY_CCTV_XML_FETCH_MS);
+  const onParentAbort = () => controller.abort();
+  if (parentSignal) {
+    if (parentSignal.aborted) controller.abort();
+    else parentSignal.addEventListener('abort', onParentAbort);
+  }
+  try {
+    const res = await fetch(FREEWAY_CCTV_XML_URL, {
+      cache: 'no-store',
+      signal: controller.signal,
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const xmlText = await res.text();
+    if (!xmlText.trim()) throw new Error('國道 XML 為空');
+    return parseFreewayCctvXml(xmlText);
+  } finally {
+    clearTimeout(timeoutId);
+    if (parentSignal) parentSignal.removeEventListener('abort', onParentAbort);
+  }
+}
+
 async function loadTrafficCamDataIfNeeded() {
   if (trafficCamData) return true;
   if (trafficCamLoadPromise) return trafficCamLoadPromise;
@@ -2645,14 +2701,33 @@ async function loadTrafficCamDataIfNeeded() {
 
   trafficCamLoadPromise = (async () => {
     try {
-      const res = await fetch(TRAFFIC_CAM_JSON, {
+      const signal = trafficCamLoadAbort.signal;
+      const provincialPromise = fetch(TRAFFIC_CAM_JSON, {
         cache: 'default',
-        signal: trafficCamLoadAbort.signal,
+        signal,
+      }).then(async (res) => {
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const json = await res.json();
+        if (!json?.cameras?.length) throw new Error('清單為空');
+        return json;
       });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const data = await res.json();
-      if (!data?.cameras?.length) throw new Error('清單為空');
-      trafficCamData = data;
+      const freewayPromise = fetchFreewayCctvList(signal)
+        .then((list) => ({ ok: true, list }))
+        .catch(() => ({ ok: false, list: [] }));
+      const [data, freewayResult] = await Promise.all([provincialPromise, freewayPromise]);
+      const provincial = data.cameras;
+      const provincialCount = provincial.length;
+      const freeway = freewayResult.list;
+      const freewayLoadFailed = !freewayResult.ok;
+      const merged = mergeTrafficCams(provincial, freeway);
+      trafficCamData = {
+        ...data,
+        cameras: merged,
+        count: merged.length,
+        provincialCount,
+        freewayCount: freeway.length,
+        freewayLoadFailed,
+      };
       return true;
     } catch (err) {
       if (err instanceof Error && err.name === 'AbortError') {
@@ -3720,6 +3795,7 @@ function camFromStoredRecord(record) {
         ...found,
         stream: found.stream || norm.stream,
         snapshot: found.snapshot || norm.snapshot,
+        source: found.source || norm.source,
       };
     }
   }
@@ -3766,6 +3842,7 @@ function saveCameraRecordFromCam(cam) {
     lon: cam.lon,
     stream: cam.stream,
     snapshot: cam.snapshot,
+    source: cam.source,
     name: cam.desc || trafficCamShortLabel(cam),
   });
   if (!entry) {

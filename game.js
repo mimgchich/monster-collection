@@ -519,7 +519,7 @@ export function buildTrafficCamMapDisplayPlan(cameras, zoom, south, west, north,
  * @param {number} totalCount
  * @param {number} inViewportCount
  * @param {{ cam: TrafficCamLike, distanceM: number }|null|undefined} nearest
- * @param {{ clustered?: boolean, visibleClusterCount?: number, in3d?: boolean, mapMarkerCount?: number, markerHint?: string }} [opts]
+ * @param {{ clustered?: boolean, visibleClusterCount?: number, in3d?: boolean, mapMarkerCount?: number, markerHint?: string, compositionLabel?: string, freewayLoadFailed?: boolean }} [opts]
  */
 export function formatTrafficCamMapMarkerStatus(
   totalCount,
@@ -553,7 +553,301 @@ export function formatTrafficCamMapMarkerStatus(
       msg += `，最近 ${label} ${dist}`;
     }
   }
+  const compositionLabel = opts.compositionLabel || '';
+  if (compositionLabel) {
+    msg = msg.replace(`・共 ${totalCount} 支`, `・共 ${totalCount} 支（${compositionLabel}）`);
+  }
+  if (opts.freewayLoadFailed) {
+    msg += '｜國道清單載入失敗（省道仍可用）';
+  }
   return msg;
+}
+
+/** 國道5號宜蘭走廊篩選範圍 */
+export const FREEWAY5_YILAN_BBOX = {
+  minLat: 24.45,
+  maxLat: 25.05,
+  minLon: 121.5,
+  maxLon: 122.0,
+};
+
+/** @type {string} */
+export const FREEWAY_CCTV_XML_URL =
+  'https://tisvcloud.freeway.gov.tw/history/motc20/CCTV.xml';
+
+export const TRAFFIC_CAM_ATTRIBUTION_PROVINCIAL =
+  '影像：交通部公路局（政府資料開放授權條款第1版）';
+
+export const TRAFFIC_CAM_ATTRIBUTION_FREEWAY =
+  '影像：交通部高速公路局（政府資料開放授權條款第1版）';
+
+/**
+ * @param {TrafficCamLike & { source?: string }} [cam]
+ * @returns {string}
+ */
+export function trafficCamAttribution(cam) {
+  if (cam?.source === 'freeway') return TRAFFIC_CAM_ATTRIBUTION_FREEWAY;
+  return TRAFFIC_CAM_ATTRIBUTION_PROVINCIAL;
+}
+
+/**
+ * @param {string} url
+ * @param {number} [t]
+ * @returns {string}
+ */
+export function trafficCamSnapshotUrlWithCacheBuster(url, t = Date.now()) {
+  if (!url) return '';
+  const sep = url.includes('?') ? '&' : '?';
+  return `${url}${sep}t=${t}`;
+}
+
+/**
+ * @param {string} raw
+ */
+function decodeXmlEntityText(raw) {
+  if (!raw) return '';
+  return raw
+    .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/gi, '$1')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&amp;/gi, '&')
+    .replace(/&quot;/gi, '"')
+    .replace(/&apos;/gi, "'")
+    .trim();
+}
+
+/**
+ * @param {string} block
+ * @param {string[]} localNames
+ */
+function xmlBlockField(block, localNames) {
+  for (const name of localNames) {
+    const re = new RegExp(
+      `<([A-Za-z0-9_:-]*:)?${name}\\b[^>]*>([\\s\\S]*?)<\\/([A-Za-z0-9_:-]*:)?${name}>`,
+      'i',
+    );
+    const m = block.match(re);
+    if (m) return decodeXmlEntityText(m[2]);
+  }
+  return '';
+}
+
+/**
+ * @param {string} roadName
+ * @param {string} roadId
+ */
+function isNationalFreeway5(roadName, roadId) {
+  const name = (roadName || '').trim();
+  if (name.includes('國道5號') || name.includes('國道五號')) return true;
+  const id = (roadId || '').trim().toUpperCase();
+  if (id === '5' || id === 'N5' || id === '0005') return true;
+  if (/^N?0*5$/.test(id.replace(/\s/g, ''))) return true;
+  return false;
+}
+
+/**
+ * @param {number} lat
+ * @param {number} lon
+ */
+function inFreeway5YilanBbox(lat, lon) {
+  return (
+    lat >= FREEWAY5_YILAN_BBOX.minLat &&
+    lat <= FREEWAY5_YILAN_BBOX.maxLat &&
+    lon >= FREEWAY5_YILAN_BBOX.minLon &&
+    lon <= FREEWAY5_YILAN_BBOX.maxLon
+  );
+}
+
+/**
+ * @param {string} raw
+ * @returns {string}
+ */
+export function formatFreewayLocationMile(raw) {
+  const text = (raw || '').trim();
+  if (!text) return '';
+  const kmMatch = text.match(/^(\d+)\s*[Kk]\s*\+\s*(\d+)/);
+  if (kmMatch) {
+    const km = String(parseInt(kmMatch[1], 10));
+    const m = String(parseInt(kmMatch[2], 10)).padStart(3, '0');
+    return `${km}K+${m}`;
+  }
+  const decMatch = text.match(/^(\d+(?:\.\d+)?)/);
+  const decimal = decMatch ? Number(decMatch[1]) : NaN;
+  if (Number.isFinite(decimal)) {
+    const km = Math.floor(decimal);
+    const meters = Math.round((decimal - km) * 1000);
+    return `${km}K+${String(meters).padStart(3, '0')}`;
+  }
+  return text;
+}
+
+/**
+ * @param {string} dir
+ * @returns {string}
+ */
+export function formatFreewayRoadDirection(dir) {
+  const d = (dir || '').trim();
+  if (!d) return '';
+  const upper = d.toUpperCase();
+  const map = {
+    N: '北上',
+    S: '南下',
+    E: '東向',
+    W: '西向',
+  };
+  if (map[upper]) return map[upper];
+  if (/北/.test(d) && !/南北/.test(d)) return d.includes('上') ? d : '北上';
+  if (/南/.test(d) && !/南北/.test(d)) return d.includes('下') ? d : '南下';
+  if (/東/.test(d)) return d.includes('向') ? d : '東向';
+  if (/西/.test(d)) return d.includes('向') ? d : '西向';
+  return d;
+}
+
+/**
+ * @param {string} stream
+ * @returns {string}
+ */
+export function deriveFreewaySnapshotUrl(stream) {
+  const s = (stream || '').trim();
+  if (!s) return '';
+  if (/\/abs2mjpg\/bmjpg\b/i.test(s)) {
+    return s.replace(/\/abs2mjpg\/bmjpg\b/i, '/abs2mjpg/jpg');
+  }
+  if (/\/live-view\/mjpg\/video\.cgi\b/i.test(s)) {
+    return s.replace(/\/live-view\/mjpg\/video\.cgi\b/i, '/live-view/jpg/image.cgi');
+  }
+  if (/video\.cgi/i.test(s)) {
+    return s.replace(/video\.cgi/i, 'image.cgi');
+  }
+  return '';
+}
+
+/**
+ * @param {string} start
+ * @param {string} end
+ * @param {string} directionLabel
+ */
+function buildFreewayCamDesc(start, end, directionLabel) {
+  const parts = [];
+  const s = (start || '').trim();
+  const e = (end || '').trim();
+  if (s && e && s !== e) parts.push(`${s}→${e}`);
+  else if (s) parts.push(s);
+  else if (e) parts.push(e);
+  if (directionLabel) parts.push(directionLabel);
+  return parts.join(' ');
+}
+
+/**
+ * @param {string} xmlText
+ * @returns {Array<{ id: string, road: string, mile: string, desc: string, lat: number, lon: number, stream: string, snapshot: string, source: 'freeway' }>}
+ */
+export function parseFreewayCctvXml(xmlText) {
+  if (!xmlText || typeof xmlText !== 'string') return [];
+  const blocks = xmlText.match(/<CCTV\b[\s\S]*?<\/CCTV>/gi) || [];
+  const out = [];
+  for (const block of blocks) {
+    const id = xmlBlockField(block, ['CCTVID', 'cctvId', 'CctvId']);
+    const roadName = xmlBlockField(block, ['RoadName', 'roadName']);
+    const roadId = xmlBlockField(block, ['RoadID', 'RoadId', 'roadId']);
+    if (!isNationalFreeway5(roadName, roadId)) continue;
+    const lat = Number(xmlBlockField(block, ['PositionLat', 'positionLat', 'Lat']));
+    const lon = Number(xmlBlockField(block, ['PositionLon', 'positionLon', 'Lon', 'Lng']));
+    if (!Number.isFinite(lat) || !Number.isFinite(lon)) continue;
+    if (!inFreeway5YilanBbox(lat, lon)) continue;
+    const stream = xmlBlockField(block, ['VideoStreamURL', 'videoStreamURL', 'StreamURL']).trim();
+    if (!/^https?:\/\//i.test(stream)) continue;
+    const mile = formatFreewayLocationMile(xmlBlockField(block, ['LocationMile', 'locationMile']));
+    const start = xmlBlockField(block, ['Start', 'start']);
+    const end = xmlBlockField(block, ['End', 'end']);
+    const dirRaw = xmlBlockField(block, ['RoadDirection', 'roadDirection']);
+    const directionLabel = formatFreewayRoadDirection(dirRaw);
+    const desc = buildFreewayCamDesc(start, end, directionLabel);
+    const snapshot = deriveFreewaySnapshotUrl(stream);
+    out.push({
+      id: id || stream,
+      road: roadName.includes('國道') ? roadName : '國道5號',
+      mile,
+      desc,
+      lat,
+      lon,
+      stream,
+      snapshot,
+      source: 'freeway',
+    });
+  }
+  return out;
+}
+
+/**
+ * @param {string} mile
+ * @returns {number|null}
+ */
+function trafficCamMileKmNumber(mile) {
+  const text = (mile || '').trim();
+  if (!text) return null;
+  const m = text.match(/(\d+)\s*[Kk]\s*\+\s*(\d+)/);
+  if (m) return parseInt(m[1], 10) + parseInt(m[2], 10) / 1000;
+  const n = Number(text);
+  return Number.isFinite(n) ? n : null;
+}
+
+/**
+ * @param {string} a
+ * @param {string} b
+ */
+function trafficCamMilesNear(a, b) {
+  const ka = trafficCamMileKmNumber(a);
+  const kb = trafficCamMileKmNumber(b);
+  if (ka == null || kb == null) return false;
+  return Math.abs(ka - kb) <= 0.6;
+}
+
+/**
+ * @param {TrafficCamLike[]} provincial
+ * @param {TrafficCamLike[]} freeway
+ * @returns {TrafficCamLike[]}
+ */
+export function mergeTrafficCams(provincial, freeway) {
+  const prov = Array.isArray(provincial) ? provincial : [];
+  const fw = Array.isArray(freeway) ? freeway : [];
+  /** @type {TrafficCamLike[]} */
+  const merged = [];
+  const seenId = new Set();
+  const seenStream = new Set();
+
+  const pushCam = (cam) => {
+    if (!cam) return;
+    const id = (cam.id || '').trim();
+    const stream = (cam.stream || '').trim();
+    if (id && seenId.has(id)) return;
+    if (stream && seenStream.has(stream)) return;
+    if (id) seenId.add(id);
+    if (stream) seenStream.add(stream);
+    merged.push(cam);
+  };
+
+  for (const cam of fw) pushCam(cam);
+
+  for (const cam of prov) {
+    const road = (cam.road || '').trim();
+    const isProvincialN5 = road.includes('國道5號') || road.includes('國道五號');
+    if (isProvincialN5) {
+      const dupFreeway = fw.some(
+        (f) =>
+          f.source === 'freeway' &&
+          haversineMeters(cam.lat, cam.lon, f.lat, f.lon) <= 50 &&
+          trafficCamMilesNear(cam.mile, f.mile),
+      );
+      if (dupFreeway) continue;
+    }
+    const id = (cam.id || '').trim();
+    const stream = (cam.stream || '').trim();
+    if (id && seenId.has(id)) continue;
+    if (stream && seenStream.has(stream)) continue;
+    pushCam(cam);
+  }
+  return merged;
 }
 
 /**
@@ -2928,6 +3222,9 @@ export function normalizeCameraRecordEntry(raw) {
   const road = normalizeRecordText(/** @type {{ road?: string }} */ (raw).road);
   const mile = normalizeRecordText(/** @type {{ mile?: string }} */ (raw).mile);
   const desc = normalizeRecordText(/** @type {{ desc?: string }} */ (raw).desc);
+  const sourceRaw = normalizeRecordText(/** @type {{ source?: string }} */ (raw).source);
+  const source =
+    sourceRaw === 'freeway' || sourceRaw === 'provincial' ? sourceRaw : sourceRaw ? sourceRaw : '';
   const name =
     normalizeRecordText(/** @type {{ name?: string }} */ (raw).name) ||
     desc ||
@@ -2942,6 +3239,7 @@ export function normalizeCameraRecordEntry(raw) {
     stream,
     snapshot,
     name,
+    ...(source ? { source } : {}),
     savedAt: Number.isFinite(/** @type {{ savedAt?: number }} */ (raw).savedAt)
       ? /** @type {{ savedAt: number }} */ (raw).savedAt
       : Date.now(),

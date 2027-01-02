@@ -104,6 +104,16 @@ import {
   buildTrafficCamMapDisplayPlan,
   trafficCamClusterClickZoom,
   formatTrafficCamMapMarkerStatus,
+  parseFreewayCctvXml,
+  mergeTrafficCams,
+  trafficCamAttribution,
+  trafficCamSnapshotUrlWithCacheBuster,
+  formatFreewayLocationMile,
+  formatFreewayRoadDirection,
+  deriveFreewaySnapshotUrl,
+  FREEWAY_CCTV_XML_URL,
+  TRAFFIC_CAM_ATTRIBUTION_FREEWAY,
+  TRAFFIC_CAM_ATTRIBUTION_PROVINCIAL,
   TRAFFIC_CAM_MARKER_PANE,
   TRAFFIC_CAM_MARKER_PANE_ZINDEX,
   trafficCamIndividualMarkerHtml,
@@ -1040,8 +1050,16 @@ assert(
   'Asakusa 結構化 Nominatim 參數',
 );
 
-assert(appJsSource.includes('紀錄版（1/2）'), 'app.js 含新版本標記');
-assert(appJsSource.includes("ASSET_V = '20270102-20'"), 'app.js ASSET_V 20270102-20');
+assert(appJsSource.includes('交流道攝影機版（1/2）'), 'app.js 含新版本標記');
+assert(appJsSource.includes("ASSET_V = '20270102-21'"), 'app.js ASSET_V 20270102-21');
+assert(appJsSource.includes('parseFreewayCctvXml') && appJsSource.includes('mergeTrafficCams'), 'app.js 國道 XML 解析與合併');
+assert(
+  appJsSource.includes('FREEWAY_CCTV_XML_URL') && appJsSource.includes('fetchFreewayCctvList'),
+  'app.js 國道 XML 網址',
+);
+assert(FREEWAY_CCTV_XML_URL.includes('motc20/CCTV.xml'), 'game.js 國道 XML 常數');
+assert(appJsSource.includes('trafficCamSnapshotUrlWithCacheBuster'), 'app.js 快照 cache buster');
+assert(appJsSource.includes('freewayLoadFailed'), 'app.js 國道載入失敗旗標');
 assert(appJsSource.includes('pickTrailPhotoForRouteDistance'), 'app.js 步道沿路選圖');
 assert(appJsSource.includes('已暫停，照片停在目前位置'), 'app.js 暫停照片文案');
 assert(appJsSource.includes('matchedVariant'), 'app.js geocode 回傳 matchedVariant');
@@ -1067,8 +1085,9 @@ assert(
   appJsSource.includes('TRAIL_SPEED_STORAGE_KEY') || appJsSource.includes(TRAIL_SPEED_STORAGE_KEY),
   'app.js trail speed key',
 );
-assert(indexHtml.includes('紀錄版（1/2）'), 'index.html 含版本標記');
-assert(indexHtml.includes('20270102-20'), 'index.html 靜態資源 v=20270102-20');
+assert(indexHtml.includes('交流道攝影機版（1/2）'), 'index.html 含版本標記');
+assert(indexHtml.includes('20270102-21'), 'index.html 靜態資源 v=20270102-21');
+assert(indexHtml.includes('id="trafficCamLiveAttrib"'), 'index 路況出處可更新');
 assert(indexHtml.includes('id="btnTrailRecordsOpen"'), 'index 步道紀錄按鈕');
 assert(indexHtml.includes('id="btnCameraRecordsOpen"'), 'index 攝影機紀錄按鈕');
 assert(indexHtml.includes('id="btnTrafficCamRecordSave"'), 'index 記錄這支按鈕');
@@ -1497,6 +1516,129 @@ camList = removeCameraRecordAt(camList, 0);
 assert(camList.length === CAMERA_RECORDS_MAX - 1, 'camera remove');
 assert(formatCameraRecordCoordsLine(camNorm).includes('24.6784'), 'camera coords line');
 assert(styleCss.includes('records-panel') && styleCss.includes('min-height: 44px'), 'style 紀錄面板');
+
+const sampleFreewayXml = `<?xml version="1.0"?>
+<CCTVs>
+  <CCTV>
+    <CCTVID>FW-YILAN-1</CCTVID>
+    <RoadName>國道5號</RoadName>
+    <RoadID>5</RoadID>
+    <PositionLat>24.750</PositionLat>
+    <PositionLon>121.750</PositionLon>
+    <LocationMile>28K+300</LocationMile>
+    <Start>頭城交流道</Start>
+    <End>礁溪交流道</End>
+    <RoadDirection>N</RoadDirection>
+    <VideoStreamURL>https://cctvn5.freeway.gov.tw/abs2mjpg/bmjpg?camera=aaa-111</VideoStreamURL>
+  </CCTV>
+  <CCTV>
+    <cctvId>FW-DECIMAL</cctvId>
+    <roadName>國道5號</roadName>
+    <roadId>N5</roadId>
+    <positionLat>24.76</positionLat>
+    <positionLon>121.76</positionLon>
+    <locationMile><![CDATA[28.3]]></locationMile>
+    <Start>雪隧</Start>
+    <End></End>
+    <roadDirection>北上</roadDirection>
+    <videoStreamURL>https://cctvn5.freeway.gov.tw/live-view/mjpg/video.cgi?camera=bbb-222</videoStreamURL>
+  </CCTV>
+  <CCTV>
+    <CCTVID>FW-OUT-BBOX</CCTVID>
+    <RoadName>國道5號</RoadName>
+    <RoadID>5</RoadID>
+    <PositionLat>25.20</PositionLat>
+    <PositionLon>121.75</PositionLon>
+    <LocationMile>40K+000</LocationMile>
+    <VideoStreamURL>https://cctvn5.freeway.gov.tw/abs2mjpg/bmjpg?camera=out</VideoStreamURL>
+  </CCTV>
+  <CCTV>
+    <CCTVID>FW-N1</CCTVID>
+    <RoadName>國道1號</RoadName>
+    <RoadID>1</RoadID>
+    <PositionLat>24.75</PositionLat>
+    <PositionLon>121.75</PositionLon>
+    <VideoStreamURL>https://cctvn5.freeway.gov.tw/abs2mjpg/bmjpg?camera=n1</VideoStreamURL>
+  </CCTV>
+  <CCTV>
+    <CCTVID>FW-BAD</CCTVID>
+    <RoadName>國道5號</RoadName>
+    <RoadID>5</RoadID>
+    <PositionLat>not-a-num</PositionLat>
+    <PositionLon>121.75</PositionLon>
+    <VideoStreamURL>https://cctvn5.freeway.gov.tw/abs2mjpg/bmjpg?camera=bad</VideoStreamURL>
+  </CCTV>
+</CCTVs>`;
+const parsedFw = parseFreewayCctvXml(sampleFreewayXml);
+assert(parsedFw.length === 2, 'parseFreewayCctvXml 僅宜蘭國5兩支');
+const fwYilan = parsedFw.find((c) => c.id === 'FW-YILAN-1');
+assert(fwYilan && fwYilan.mile === '28K+300', 'LocationMile K 格式');
+assert(fwYilan.snapshot.includes('/abs2mjpg/jpg?camera=aaa-111'), 'bmjpg 推導 jpg 快照');
+assert(fwYilan.desc.includes('頭城交流道') && fwYilan.desc.includes('北上'), 'desc 起訖與方向');
+assert(fwYilan.source === 'freeway', 'source freeway');
+const fwDec = parsedFw.find((c) => c.id === 'FW-DECIMAL');
+assert(fwDec && fwDec.mile === '28K+300', '小數 LocationMile');
+assert(fwDec.snapshot.includes('image.cgi'), 'video.cgi 推導 image.cgi');
+assert(formatFreewayRoadDirection('S') === '南下', '方向 S');
+assert(formatFreewayLocationMile('12K+50') === '12K+050', '里程補零');
+assert(
+  trafficCamAttribution({ source: 'freeway' }) === TRAFFIC_CAM_ATTRIBUTION_FREEWAY,
+  'attribution freeway',
+);
+assert(
+  trafficCamAttribution({ road: '台9線' }) === TRAFFIC_CAM_ATTRIBUTION_PROVINCIAL,
+  'attribution provincial',
+);
+assert(
+  trafficCamSnapshotUrlWithCacheBuster('https://x/jpg?camera=u', 1) ===
+    'https://x/jpg?camera=u&t=1',
+  '快照 URL 已有查詢參數用 &t=',
+);
+assert(
+  trafficCamSnapshotUrlWithCacheBuster('https://x/snapshot', 2) === 'https://x/snapshot?t=2',
+  '快照 URL 無查詢參數用 ?t=',
+);
+const provDup = {
+  id: 'CCTV-42-5000-054-001',
+  road: '國道5號',
+  mile: '054K+750',
+  lat: 24.617652,
+  lon: 121.825453,
+  stream: 'https://cctv-ss06.thb.gov.tw:443/C42-5000-054-01',
+  snapshot: 'https://cctv-ss06.thb.gov.tw:443/C42-5000-054-01/snapshot',
+};
+const fwDup = {
+  id: 'FREEWAY-SUAO',
+  road: '國道5號',
+  mile: '054K+700',
+  lat: 24.6177,
+  lon: 121.8255,
+  stream: 'https://cctvn5.freeway.gov.tw/abs2mjpg/bmjpg?camera=suao',
+  snapshot: 'https://cctvn5.freeway.gov.tw/abs2mjpg/jpg?camera=suao',
+  source: 'freeway',
+};
+const mergedFw = mergeTrafficCams([provDup, { id: 'P2', road: '台9線', mile: '1K+0', lat: 24.6, lon: 121.7, stream: 'https://a/1', snapshot: 'https://a/1/s' }], [fwDup]);
+assert(mergedFw.length === 2, 'merge 國5省道重複剔除');
+assert(mergedFw.some((c) => c.id === 'FREEWAY-SUAO'), 'merge 保留國道版');
+assert(!mergedFw.some((c) => c.id === 'CCTV-42-5000-054-001'), 'merge 去掉省道國5重複');
+assert(
+  formatTrafficCamMapMarkerStatus(220, 3, luodongFirst, {
+    compositionLabel: '省道212＋國道8',
+    freewayLoadFailed: true,
+  }).includes('省道212＋國道8') &&
+    formatTrafficCamMapMarkerStatus(220, 3, luodongFirst, { freewayLoadFailed: true }).includes(
+      '國道清單載入失敗',
+    ),
+  '狀態列組成與國道失敗提示',
+);
+const camFreewayNorm = normalizeCameraRecordEntry({
+  id: 'FW-1',
+  lat: 24.75,
+  lon: 121.75,
+  stream: 'https://cctvn5.freeway.gov.tw/abs2mjpg/bmjpg?camera=x',
+  source: 'freeway',
+});
+assert(camFreewayNorm && camFreewayNorm.source === 'freeway', 'camera record source freeway');
 
 if (failed) {
   console.error(`\n${failed} 項測試失敗`);
