@@ -23,6 +23,13 @@ import {
   streetApplyResultAllowed,
   classifyMapillaryToken,
   formatStreetDebug,
+  formatStreetProbeDiagnostic,
+  streetProbeBbox,
+  streetProbeConclusionMessage,
+  classifyStreetProbeResult,
+  resolveProbeAuthMode,
+  STREET_PROBE_TAIPEI101_LAT,
+  STREET_PROBE_TAIPEI101_LON,
   mapillaryImagesUrl,
   fetchMapillaryRadiusWithAuthFallback,
   normalizeMoveSpeedMultiplier,
@@ -65,13 +72,13 @@ import {
   normalizeTrailSpeedKmh,
   trailSpeedMps,
   trailSpeedKmh,
-} from './game.js?v=20270102-7';
+} from './game.js?v=20270102-8';
 
 const STORAGE_KEY = 'monster-satellite-v1';
 const MAPILLARY_TOKEN_KEY = 'monster-mapillary-token';
 const MOVE_SPEED_KEY = 'monster-move-speed-multiplier';
-const ASSET_V = '20270102-7';
-const VERSION_LABEL = '步道起點修正版（1/2）';
+const ASSET_V = '20270102-8';
+const VERSION_LABEL = '街景診斷測試版（1/2）';
 const TRAIL_MAP_ZOOM_2D = 16;
 const OSRM_ROUTE_BASE = 'https://router.project-osrm.org';
 const NOMINATIM_REVERSE = 'https://nominatim.openstreetmap.org/reverse';
@@ -80,8 +87,13 @@ const RESPAWN_TRAVEL_M = 400;
 const OSM_TILE = 'https://tile.openstreetmap.org/{z}/{x}/{y}.png';
 const STREET_REFRESH_M = 25;
 const MAPILLARY_FETCH_LIMIT = '100';
+// Mapillary v4 fields；查詢皆帶 bbox。is_pano 需搭配 bbox（本專案已滿足）。
+// thumb_1024_url 等個別影像可能為 null（權限/影像類型），正常不應讓整筆 data[] 變空；
+// 若「id only」有資料、完整 fields 為空，以台北101 A/B 探測判斷為 fields／程式問題。
 const MAPILLARY_FIELDS =
   'id,geometry,computed_geometry,captured_at,compass_angle,thumb_1024_url,is_pano';
+const MAPILLARY_PROBE_FIELDS_MIN = 'id';
+const MAPILLARY_PROBE_LIMIT = '5';
 const TOKEN_FORMAT_WARN =
   '這不像 Client Token（應為 MLY|數字|…），請複製 Access Token 欄的 View，不要貼 Client secret';
 const TOKEN_SECRET_WARN =
@@ -185,6 +197,7 @@ let lastShownStreetId = /** @type {string|null} */ (null);
 let lastPlayerPosForStreet = { lat: DEFAULT_CENTER[0], lng: DEFAULT_CENTER[1] };
 let streetStopTimer = /** @type {ReturnType<typeof setTimeout>|null} */ (null);
 let streetWasMoving = false;
+let streetProbeInFlight = false;
 
 let trailStreetActive = false;
 let trailPrefetchRunning = false;
@@ -623,6 +636,13 @@ function getMapillaryToken() {
   }
 }
 
+/** 輸入框目前值優先，空白才用 localStorage 已儲存 */
+function getMapillaryTokenFromUi() {
+  const input = $('mapillaryToken')?.value?.trim() || '';
+  if (input) return input;
+  return getMapillaryToken();
+}
+
 function saveMapillaryToken(value) {
   const v = value.trim();
   if (v) localStorage.setItem(MAPILLARY_TOKEN_KEY, v);
@@ -648,6 +668,8 @@ function mapillaryErrorMessage(errBody, status) {
   if (status === 401 || status === 403) {
     return 'Token 無效或未授權：請到 Mapillary 開發者後台，點 Access Token 欄 View 複製 Client Token（MLY|數字|…，不是 Client secret），確認 READ 權限後完整貼上並儲存。';
   }
+  if (status === 429) return '查詢太頻繁，請稍停幾秒再走動或關閉街景後重開。';
+  if (status >= 500) return 'Mapillary 服務暫時異常，請稍後再試。';
   if (typeof errBody?.error?.message === 'string') {
     const msg = errBody.error.message;
     if (/token|auth|oauth/i.test(msg)) {
@@ -655,9 +677,19 @@ function mapillaryErrorMessage(errBody, status) {
     }
     return `Mapillary 回應：${msg}`;
   }
-  if (status >= 500) return 'Mapillary 服務暫時異常，請稍後再試。';
-  if (status === 429) return '查詢太頻繁，請稍停幾秒再走動或關閉街景後重開。';
   return '無法取得街景資料，請檢查網路連線後再試。';
+}
+
+function mapillaryApiErrorFields(body) {
+  const apiErrorMessage = typeof body?.error?.message === 'string' ? body.error.message : null;
+  const apiErrorCode = body?.error?.code != null ? String(body.error.code) : null;
+  const apiErrorSubcode =
+    body?.error?.error_subcode != null
+      ? String(body.error.error_subcode)
+      : body?.error?.subcode != null
+        ? String(body.error.subcode)
+        : null;
+  return { apiErrorMessage, apiErrorCode, apiErrorSubcode };
 }
 
 /**
@@ -671,31 +703,53 @@ function mapillaryErrorMessage(errBody, status) {
  * @param {MapillaryAuthMode} authMode
  * @returns {Promise<MapillaryBboxResult>}
  */
-async function fetchMapillaryImagesInBboxString(bbox, token, authMode) {
+/**
+ * @param {string} bbox
+ * @param {string} token
+ * @param {MapillaryAuthMode} authMode
+ * @param {{ fields?: string, limit?: string }} [options]
+ */
+async function fetchMapillaryImagesInBboxString(bbox, token, authMode, options = {}) {
+  const fields = options.fields ?? MAPILLARY_FIELDS;
+  const limit = options.limit ?? MAPILLARY_FETCH_LIMIT;
   const url = mapillaryImagesUrl({
     bbox,
     token,
-    fields: MAPILLARY_FIELDS,
-    limit: MAPILLARY_FETCH_LIMIT,
+    fields,
+    limit,
     authMode,
   });
   /** @type {Record<string, string>} */
   const headers = { Accept: 'application/json' };
   if (authMode === 'header') headers.Authorization = `OAuth ${token}`;
-  const res = await fetch(url, { headers });
+  let res;
+  try {
+    res = await fetch(url, { headers });
+  } catch {
+    return {
+      ok: false,
+      status: 0,
+      data: [],
+      apiError: '網路連線失敗',
+      apiErrorCode: null,
+      apiErrorSubcode: null,
+      authModeUsed: authMode,
+    };
+  }
   let body = null;
   try {
     body = await res.json();
   } catch {
     body = null;
   }
-  const apiError =
-    typeof body?.error?.message === 'string' ? body.error.message : null;
+  const { apiErrorMessage, apiErrorCode, apiErrorSubcode } = mapillaryApiErrorFields(body);
   return {
     ok: res.ok,
     status: res.status,
     data: res.ok ? body?.data ?? [] : [],
-    apiError,
+    apiError: apiErrorMessage,
+    apiErrorCode,
+    apiErrorSubcode,
     authModeUsed: authMode,
   };
 }
@@ -709,11 +763,21 @@ async function fetchMapillaryImagesNear(lat, lon, token) {
   let resolvedAuth = null;
   let lastHttpStatus = /** @type {number|null} */ (null);
   let apiErrorMessage = /** @type {string|null} */ (null);
+  let apiErrorCode = /** @type {string|null} */ (null);
+  let apiErrorSubcode = /** @type {string|null} */ (null);
   /** @type {Array<{ radiusM: number, count: number }>} */
   const radiusCounts = [];
   /** @type {Map<string, { authMode: string, httpStatus: number, count: number }>} */
   const attemptTotals = new Map();
   let anyTileOk = false;
+  /** @type {MapillaryBboxResult[]} */
+  let lastTileResults = [];
+
+  const absorbApiError = (r) => {
+    if (r.apiError) apiErrorMessage = r.apiError;
+    if (r.apiErrorCode != null) apiErrorCode = r.apiErrorCode;
+    if (r.apiErrorSubcode != null) apiErrorSubcode = r.apiErrorSubcode;
+  };
 
   const recordAttempts = (attempts) => {
     for (const attempt of attempts) {
@@ -735,15 +799,13 @@ async function fetchMapillaryImagesNear(lat, lon, token) {
         (bbox, mode) => fetchMapillaryImagesInBboxString(bbox, token, mode),
         resolvedAuth,
       );
+    lastTileResults = tileResults;
     recordAttempts(attempts);
 
     const okTiles = tileResults.filter((r) => r.ok);
     const failTiles = tileResults.filter((r) => !r.ok);
     if (okTiles.length) anyTileOk = true;
-    if (failTiles.length) {
-      const err = failTiles.map((r) => r.apiError).find(Boolean);
-      if (err) apiErrorMessage = err;
-    }
+    for (const r of failTiles) absorbApiError(r);
     lastHttpStatus = attempts[attempts.length - 1]?.httpStatus ?? lastHttpStatus;
     radiusCounts.push({ radiusM, count: images.length });
     if (images.length) {
@@ -753,7 +815,7 @@ async function fetchMapillaryImagesNear(lat, lon, token) {
         searchedRadiusM: radiusM,
         debug: buildStreetDebugPayload(
           lat, lon, token, resolvedAuth, lastHttpStatus, radiusCounts, apiErrorMessage,
-          [...attemptTotals.values()],
+          [...attemptTotals.values()], apiErrorCode, apiErrorSubcode,
         ),
       };
     }
@@ -761,11 +823,22 @@ async function fetchMapillaryImagesNear(lat, lon, token) {
 
   const debug = buildStreetDebugPayload(
     lat, lon, token, resolvedAuth, lastHttpStatus, radiusCounts, apiErrorMessage,
-    [...attemptTotals.values()],
+    [...attemptTotals.values()], apiErrorCode, apiErrorSubcode,
   );
+
+  const allTiles429 =
+    lastTileResults.length > 0 && lastTileResults.every((r) => r.status === 429);
+  const limitInApi =
+    apiErrorMessage != null && /limit|too many|rate|throttl/i.test(apiErrorMessage);
 
   if (!anyTileOk) {
     const err = new Error(mapillaryErrorMessage({ error: { message: apiErrorMessage } }, lastHttpStatus ?? 0));
+    err.streetDebug = debug;
+    throw err;
+  }
+
+  if (allTiles429 || limitInApi) {
+    const err = new Error(mapillaryErrorMessage({ error: { message: apiErrorMessage } }, 429));
     err.streetDebug = debug;
     throw err;
   }
@@ -858,7 +931,18 @@ async function fetchMapillaryImagesNearTrail(lat, lon, token, preferredAuth = nu
   };
 }
 
-function buildStreetDebugPayload(lat, lon, token, authMode, httpStatus, radiusCounts, apiErrorMessage, authAttempts = []) {
+function buildStreetDebugPayload(
+  lat,
+  lon,
+  token,
+  authMode,
+  httpStatus,
+  radiusCounts,
+  apiErrorMessage,
+  authAttempts = [],
+  apiErrorCode = null,
+  apiErrorSubcode = null,
+) {
   const cls = classifyMapillaryToken(token);
   return {
     lat,
@@ -866,12 +950,127 @@ function buildStreetDebugPayload(lat, lon, token, authMode, httpStatus, radiusCo
     tokenMly: cls.kind === 'client',
     tokenKind: cls.kind,
     tokenLength: token.length,
+    appIdLength: cls.appIdLength,
+    secretLength: cls.secretLength,
     authMode,
     httpStatus,
     radiusCounts,
     apiErrorMessage,
+    apiErrorCode,
+    apiErrorSubcode,
     authAttempts,
   };
+}
+
+/**
+ * A/B 探測單組：先網址 access_token，200 空或 401/403 再試 OAuth 標頭。
+ */
+async function fetchMapillaryProbeGroup(bbox, token, fields, limit) {
+  /** @type {{ authMode: 'query'|'header', httpStatus: number, count: number }[]} */
+  const attempts = [];
+  const run = async (/** @type {'query'|'header'} */ mode) => {
+    const r = await fetchMapillaryImagesInBboxString(bbox, token, mode, { fields, limit });
+    const count = r.ok ? (r.data?.length ?? 0) : 0;
+    attempts.push({ authMode: mode, httpStatus: r.status, count });
+    return r;
+  };
+  let last = await run('query');
+  const queryCount = last.ok ? (last.data?.length ?? 0) : 0;
+  const needHeader =
+    last.status === 401 || last.status === 403 || (last.ok && queryCount === 0);
+  if (needHeader) {
+    last = await run('header');
+  }
+  const finalCount = last.ok ? (last.data?.length ?? 0) : 0;
+  return {
+    attempts,
+    status: last.status,
+    count: finalCount,
+    apiError: last.apiError,
+    apiErrorCode: last.apiErrorCode,
+    apiErrorSubcode: last.apiErrorSubcode,
+  };
+}
+
+async function runTaipei101StreetProbe(token) {
+  const lat = STREET_PROBE_TAIPEI101_LAT;
+  const lon = STREET_PROBE_TAIPEI101_LON;
+  const bbox = streetProbeBbox(lat, lon);
+  const a = await fetchMapillaryProbeGroup(bbox, token, MAPILLARY_PROBE_FIELDS_MIN, MAPILLARY_PROBE_LIMIT);
+  const authMode = resolveProbeAuthMode(a.attempts);
+  const bRes = await fetchMapillaryImagesInBboxString(bbox, token, authMode, {
+    fields: MAPILLARY_FIELDS,
+    limit: MAPILLARY_PROBE_LIMIT,
+  });
+  const bCount = bRes.ok ? (bRes.data?.length ?? 0) : 0;
+  const bAttempts = [{ authMode, httpStatus: bRes.status, count: bCount }];
+  const kind = classifyStreetProbeResult({
+    aCount: a.count,
+    bCount,
+    aStatus: a.status,
+    bStatus: bRes.status,
+  });
+  const httpStatus =
+    kind === 'http_error'
+      ? a.count > 0
+        ? bRes.status
+        : a.status || bRes.status
+      : 0;
+  const cls = classifyMapillaryToken(token);
+  const diagnostic = formatStreetProbeDiagnostic({
+    lat,
+    lon,
+    tokenKind: cls.kind,
+    tokenLength: token.length,
+    appIdLength: cls.appIdLength,
+    secretLength: cls.secretLength,
+    aAttempts: a.attempts,
+    bAttempts,
+    apiErrorMessage: a.apiError || bRes.apiError,
+    apiErrorCode: a.apiErrorCode ?? bRes.apiErrorCode,
+    apiErrorSubcode: a.apiErrorSubcode ?? bRes.apiErrorSubcode,
+  });
+  const conclusion = streetProbeConclusionMessage(kind, {
+    httpStatus,
+    apiErrorMessage: a.apiError || bRes.apiError,
+  });
+  return { kind, conclusion, diagnostic };
+}
+
+function renderStreetProbeResult(conclusion, diagnostic) {
+  const el = $('streetProbeResult');
+  if (!el) return;
+  el.textContent = diagnostic ? `${conclusion}\n${diagnostic}` : conclusion;
+}
+
+async function onStreetTestTaipei101() {
+  if (streetProbeInFlight) return;
+  const token = getMapillaryTokenFromUi();
+  const btn = $('btnStreetTestTaipei101');
+  if (!token) {
+    renderStreetProbeResult('請先在上方輸入框貼上 Mapillary Client Token（可用未儲存值），再按測試。', '');
+    return;
+  }
+  streetProbeInFlight = true;
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = '測試中…';
+  }
+  $('streetProbeResult')?.setAttribute('aria-busy', 'true');
+  try {
+    const { conclusion, diagnostic } = await runTaipei101StreetProbe(token);
+    renderStreetProbeResult(conclusion, diagnostic);
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : '探測失敗';
+    renderStreetProbeResult(`探測過程發生錯誤：${msg}`, '');
+  } finally {
+    streetProbeInFlight = false;
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = '🧪 測試台北101街景';
+    }
+    $('streetProbeResult')?.removeAttribute('aria-busy');
+  }
 }
 
 function renderStreetDebug(debug) {
@@ -3288,6 +3487,9 @@ function bindUi() {
     if (input) input.value = '';
     syncMapillaryTokenUi();
     if (streetViewOn) requestStreetRefresh(playerLat, playerLng, { force: true });
+  });
+  $('btnStreetTestTaipei101')?.addEventListener('click', () => {
+    onStreetTestTaipei101();
   });
 
   $('btnFlyOpen')?.addEventListener('click', () => {

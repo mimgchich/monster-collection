@@ -6,16 +6,16 @@
   <meta name="theme-color" content="#0f172a" />
   <meta name="game-version" content="步道起點修正版（1/2）" />
   <title>怪獸收集・衛星街道版</title>
-  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css?v=20270102-7" />
-  <link rel="stylesheet" href="https://unpkg.com/maplibre-gl@4/dist/maplibre-gl.css?v=20270102-7" />
-  <link rel="stylesheet" href="style.css?v=20270102-7" />
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css?v=20270102-8" />
+  <link rel="stylesheet" href="https://unpkg.com/maplibre-gl@4/dist/maplibre-gl.css?v=20270102-8" />
+  <link rel="stylesheet" href="style.css?v=20270102-8" />
 </head>
 <body>
   <div id="app">
     <header class="top-bar">
       <div class="brand">
         <h1>怪獸收集</h1>
-        <span class="version-tag" id="versionTag">步道起點修正版（1/2）</span>
+        <span class="version-tag" id="versionTag">街景診斷測試版（1/2）</span>
       </div>
       <div class="top-actions">
         <button type="button" id="btnCheckUpdate" class="btn ghost">檢查更新</button>
@@ -87,6 +87,8 @@
           <button type="button" id="btnSaveMapillaryToken" class="btn">儲存</button>
           <button type="button" id="btnClearMapillaryToken" class="btn ghost">清除</button>
         </div>
+        <button type="button" id="btnStreetTestTaipei101" class="btn ghost street-probe-btn">🧪 測試台北101街景</button>
+        <p class="street-probe-result" id="streetProbeResult" aria-live="polite"></p>
         <p class="street-token-hint" id="streetTokenHint">
           免費申請：到 <strong>mapillary.com/dashboard/developers</strong> 登入 → Register application → 點 <strong>Access Token</strong> 欄 View，複製 Client Token（MLY|數字|…）貼上；不要貼 Client secret 欄（也以 MLY| 開頭，但查不到照片）。
           Token 只存在這台裝置瀏覽器（key: monster-mapillary-token），不會上傳到遊戲伺服器。
@@ -195,8 +197,8 @@
     衛星圖資來源 Esri — World Imagery（僅限<strong>非商業</strong>使用須保留標示）。地名標籤：Esri Reference。
   </footer>
 
-  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js?v=20270102-7"></script>
-  <script src="https://unpkg.com/maplibre-gl@4/dist/maplibre-gl.js?v=20270102-7"></script>
-  <script type="module" src="app.js?v=20270102-7"></script>
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js?v=20270102-8"></script>
+  <script src="https://unpkg.com/maplibre-gl@4/dist/maplibre-gl.js?v=20270102-8"></script>
+  <script type="module" src="app.js?v=20270102-8"></script>
 </body>
 </html>

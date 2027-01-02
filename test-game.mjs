@@ -30,6 +30,14 @@ import {
   imageCoordinates,
   classifyMapillaryToken,
   formatStreetDebug,
+  formatStreetProbeDiagnostic,
+  streetProbeBbox,
+  streetProbeConclusionMessage,
+  classifyStreetProbeResult,
+  resolveProbeAuthMode,
+  STREET_PROBE_TAIPEI101_LAT,
+  STREET_PROBE_TAIPEI101_LON,
+  STREET_PROBE_HALF_SPAN_DEG,
   mapillaryImagesUrl,
   fetchMapillaryRadiusWithAuthFallback,
   MOVE_SPEED_MULTIPLIERS,
@@ -554,6 +562,74 @@ const dbgErr = formatStreetDebug({
 });
 assert(dbgErr.includes('API：') && dbgErr.length < 400, 'API 錯誤截斷 200 字');
 
+const dbgSeg = formatStreetDebug({
+  lat: latT,
+  lon: lonT,
+  tokenKind: 'client',
+  tokenLength: 54,
+  appIdLength: 17,
+  secretLength: 32,
+  authMode: 'query',
+  httpStatus: 200,
+  radiusCounts: [{ radiusM: 250, count: 0 }],
+  apiErrorCode: '4',
+  apiErrorSubcode: '1349210',
+  apiErrorMessage: 'test error',
+});
+assert(dbgSeg.includes('長度 54（app段17/尾段32）'), '診斷含 app/尾段長度');
+assert(dbgSeg.includes('API code 4/subcode 1349210'), '診斷含 code/subcode');
+assert(!dbgSeg.includes('MLY|'), '診斷不含 token 原文');
+
+const probeBbox = streetProbeBbox(STREET_PROBE_TAIPEI101_LAT, STREET_PROBE_TAIPEI101_LON);
+const [pw, ps, pe, pn] = probeBbox.split(',').map(Number);
+assert(pw < pe && ps < pn, 'probe bbox west<east south<north');
+assert(
+  pe - pw < 0.01 && pn - ps < 0.01,
+  'probe bbox 邊長 <0.01',
+);
+assert(
+  STREET_PROBE_TAIPEI101_LON >= pw &&
+    STREET_PROBE_TAIPEI101_LON <= pe &&
+    STREET_PROBE_TAIPEI101_LAT >= ps &&
+    STREET_PROBE_TAIPEI101_LAT <= pn,
+  'probe bbox 含中心',
+);
+assert(STREET_PROBE_HALF_SPAN_DEG === 0.0025, 'probe 半寬 0.0025');
+
+assert(
+  classifyStreetProbeResult({ aCount: 3, bCount: 2, aStatus: 200, bStatus: 200 }) === 'token_ok_coverage',
+  'probe 雙有照',
+);
+assert(
+  classifyStreetProbeResult({ aCount: 2, bCount: 0, aStatus: 200, bStatus: 200 }) === 'fields_issue',
+  'probe fields 問題',
+);
+assert(
+  classifyStreetProbeResult({ aCount: 0, bCount: 0, aStatus: 200, bStatus: 200 }) === 'token_issue',
+  'probe token 問題 200/0',
+);
+assert(
+  classifyStreetProbeResult({ aCount: 0, bCount: 0, aStatus: 401, bStatus: 200 }) === 'http_error',
+  'probe HTTP 401',
+);
+
+assert(resolveProbeAuthMode([{ authMode: 'query', httpStatus: 200, count: 0 }, { authMode: 'header', httpStatus: 200, count: 2 }]) === 'header', 'probe auth 取有張數');
+assert(resolveProbeAuthMode([{ authMode: 'query', httpStatus: 200, count: 0 }]) === 'query', 'probe auth 皆空用網址');
+
+const probeDiag = formatStreetProbeDiagnostic({
+  lat: STREET_PROBE_TAIPEI101_LAT,
+  lon: STREET_PROBE_TAIPEI101_LON,
+  tokenKind: 'client',
+  tokenLength: 54,
+  appIdLength: 17,
+  secretLength: 32,
+  aAttempts: [{ authMode: 'query', httpStatus: 200, count: 5 }],
+  bAttempts: [{ authMode: 'query', httpStatus: 200, count: 5 }],
+});
+assert(probeDiag.includes('測試座標') && probeDiag.includes('A組'), 'probe 診斷列');
+assert(probeDiag.includes('app段17/尾段32'), 'probe 診斷含段長');
+assert(streetProbeConclusionMessage('token_ok_coverage').includes('台北101'), 'probe 結論 a');
+
 const indexHtml = readFileSync(new URL('./index.html', import.meta.url), 'utf8');
 const appJsSource = readFileSync(new URL('./app.js', import.meta.url), 'utf8');
 assert(indexHtml.includes('map3d'), 'index.html 含 map3d');
@@ -702,8 +778,9 @@ assert(routeStartUsesCurrentLocation(true, '羅東火車站'), '勾選起點用�
 assert(nominatimRouteSearchQuery('羅東火車站').includes('台灣'), '中文路線查詢補台灣');
 assert(!nominatimRouteSearchQuery('Tokyo').includes('台灣'), '國外地名不強加台灣');
 
-assert(appJsSource.includes('步道起點修正版（1/2）'), 'app.js 含新版本標記');
-assert(appJsSource.includes("ASSET_V = '20270102-7'"), 'app.js ASSET_V 20270102-7');
+assert(appJsSource.includes('街景診斷測試版（1/2）'), 'app.js 含新版本標記');
+assert(appJsSource.includes("ASSET_V = '20270102-8'"), 'app.js ASSET_V 20270102-8');
+assert(appJsSource.includes('btnStreetTestTaipei101'), 'app.js 台北101探測按鈕');
 assert(appJsSource.includes('resetCountyHudForRouteStart'), 'app.js 路線起點重設縣市 HUD');
 assert(appJsSource.includes('pickBestNominatimSearchResult'), 'app.js 使用 geocode 挑選');
 assert(
@@ -720,8 +797,10 @@ assert(
   appJsSource.includes('TRAIL_SPEED_STORAGE_KEY') || appJsSource.includes(TRAIL_SPEED_STORAGE_KEY),
   'app.js trail speed key',
 );
-assert(indexHtml.includes('步道起點修正版（1/2）'), 'index.html 含版本標記');
-assert(indexHtml.includes('20270102-7'), 'index.html 靜態資源 v=20270102-7');
+assert(indexHtml.includes('街景診斷測試版（1/2）'), 'index.html 含版本標記');
+assert(indexHtml.includes('20270102-8'), 'index.html 靜態資源 v=20270102-8');
+assert(indexHtml.includes('id="btnStreetTestTaipei101"'), 'index 台北101探測按鈕');
+assert(indexHtml.includes('id="streetProbeResult"'), 'index 探測結果區');
 assert(indexHtml.includes('id="trailStreetDebug"'), 'index 步道診斷列');
 assert(indexHtml.includes('trail-photo-stage'), 'index 街景全螢幕舞台');
 assert(indexHtml.includes('trail-status-overlay'), 'index 狀態疊層');

@@ -521,6 +521,140 @@ export async function fetchMapillaryRadiusWithAuthFallback(bboxes, fetchTile, pr
   return { images: [], authMode: preferredAuth || 'query', attempts, results: lastResults };
 }
 
+/** 台北 101 探測基準座標（已知有 Mapillary 覆蓋） */
+export const STREET_PROBE_TAIPEI101_LAT = 25.0342;
+export const STREET_PROBE_TAIPEI101_LON = 121.5659;
+/** 探測 bbox 半寬（度）；邊長 2×0.0025 = 0.005° < 0.01° */
+export const STREET_PROBE_HALF_SPAN_DEG = 0.0025;
+
+/**
+ * 街景 A/B 探測用單一 bbox（west,south,east,north），含中心且邊長 < 0.01°。
+ * @param {number} lat
+ * @param {number} lon
+ * @param {number} [halfSpanDeg]
+ */
+export function streetProbeBbox(lat, lon, halfSpanDeg = STREET_PROBE_HALF_SPAN_DEG) {
+  const west = lon - halfSpanDeg;
+  const east = lon + halfSpanDeg;
+  const south = lat - halfSpanDeg;
+  const north = lat + halfSpanDeg;
+  return `${west},${south},${east},${north}`;
+}
+
+/**
+ * A 組授權嘗試後，B 組應沿用的授權方式（有張數的那次；皆空則網址參數）。
+ * @param {{ authMode: string, count: number }[]} attempts
+ * @returns {'query'|'header'}
+ */
+export function resolveProbeAuthMode(attempts) {
+  const hit = (attempts ?? []).find((a) => a.count > 0);
+  const mode = hit?.authMode;
+  return mode === 'header' ? 'header' : 'query';
+}
+
+/**
+ * 台北101街景探測結論（純邏輯）。
+ * @param {{ aCount: number, bCount: number, aStatus: number, bStatus: number }} p
+ * @returns {'token_ok_coverage'|'fields_issue'|'token_issue'|'http_error'}
+ */
+export function classifyStreetProbeResult({ aCount, bCount, aStatus, bStatus }) {
+  const ac = aCount ?? 0;
+  const bc = bCount ?? 0;
+  const as = aStatus ?? 0;
+  const bs = bStatus ?? 0;
+  const httpErr = (s, count) =>
+    count <= 0 && (s === 0 || s === 401 || s === 403 || s === 429 || s >= 500);
+
+  if (ac > 0 && bc > 0) return 'token_ok_coverage';
+  if (ac > 0 && bc === 0) return 'fields_issue';
+
+  if (httpErr(as, ac) || httpErr(bs, bc)) return 'http_error';
+  if (ac === 0 && bc === 0) return 'token_issue';
+  return 'token_issue';
+}
+
+/**
+ * 探測結論白話文案（不含 token）。
+ * @param {'token_ok_coverage'|'fields_issue'|'token_issue'|'http_error'} kind
+ * @param {{ httpStatus?: number, apiErrorMessage?: string|null }} [ctx]
+ */
+export function streetProbeConclusionMessage(kind, ctx = {}) {
+  const status = ctx.httpStatus ?? 0;
+  const apiSnippet = ctx.apiErrorMessage
+    ? String(ctx.apiErrorMessage).slice(0, 120)
+    : '';
+  if (kind === 'token_ok_coverage') {
+    return '這台裝置的 token 正常，台北101查得到；東京查不到是當地覆蓋或座標附近無照片，換大馬路/市區再試。';
+  }
+  if (kind === 'fields_issue') {
+    return 'token 正常，但完整 fields 查不到（程式問題），請截圖回報。';
+  }
+  if (kind === 'token_issue') {
+    return (
+      '台北101也查不到：這台裝置存的 token/app 有問題（可能貼錯、貼到別的 app、READ 未開、或 token 已失效）。' +
+      '請到 mapillary.com/dashboard/developers 點 Access Token 欄 View 重新複製 Client Token（MLY|數字|…）在這台裝置貼上儲存；' +
+      '不要貼 Client secret。手機查得到不代表電腦這份正確，token 只存在各裝置。'
+    );
+  }
+  if (status === 429) {
+    return '查詢太頻繁，請稍停幾秒再按測試或關閉街景後重開。';
+  }
+  if (status === 401 || status === 403) {
+    return (
+      `HTTP ${status}：token 無效或未授權。請到 mapillary.com/dashboard/developers 點 Access Token 欄 View ` +
+      '重新複製 Client Token（MLY|數字|…）在這台裝置貼上儲存；不要貼 Client secret。'
+    );
+  }
+  if (status >= 500) {
+    return `HTTP ${status}：Mapillary 服務暫時異常，請稍後再試。${apiSnippet ? `（${apiSnippet}）` : ''}`;
+  }
+  if (status === 0) {
+    return `網路或連線錯誤，無法完成探測。${apiSnippet ? `（${apiSnippet}）` : ''}`;
+  }
+  return `探測 HTTP ${status} 失敗。${apiSnippet ? `（${apiSnippet}）` : ''}`;
+}
+
+/**
+ * 探測診斷列（不含 token 內容）
+ */
+export function formatStreetProbeDiagnostic(d) {
+  const coord = `測試座標 ${d.lat.toFixed(4)}°, ${d.lon.toFixed(4)}°`;
+  const kindLabel =
+    d.tokenKind === 'client'
+      ? '疑似 Client token'
+      : d.tokenKind === 'secret_like'
+        ? '疑似 Client secret'
+        : d.tokenKind === 'mly_malformed'
+          ? 'MLY 格式異常'
+          : d.tokenKind === 'non_client'
+            ? '非 Client token'
+            : d.tokenKind === 'empty'
+              ? '（空）'
+              : 'Token';
+  const seg =
+    d.appIdLength != null && d.secretLength != null && (d.appIdLength > 0 || d.secretLength > 0)
+      ? `（app段${d.appIdLength}/尾段${d.secretLength}）`
+      : '';
+  const tok = `Token：${kindLabel}，長度 ${d.tokenLength}${seg}`;
+  const fmtAttempts = (label, attempts) => {
+    if (!attempts?.length) return '';
+    const s = attempts
+      .map((a) => `${a.authMode === 'query' ? '網址' : '標頭'}:${a.httpStatus}/${a.count}`)
+      .join(' ');
+    return `${label} ${s}`;
+  };
+  const parts = [coord, tok, fmtAttempts('A組', d.aAttempts), fmtAttempts('B組', d.bAttempts)];
+  if (d.apiErrorCode != null || d.apiErrorMessage) {
+    const codePart =
+      d.apiErrorCode != null
+        ? `API code ${d.apiErrorCode}${d.apiErrorSubcode != null ? `/subcode ${d.apiErrorSubcode}` : ''}`
+        : 'API';
+    const msg = d.apiErrorMessage ? String(d.apiErrorMessage).slice(0, 120) : '';
+    parts.push(msg ? `${codePart}: ${msg}` : codePart);
+  }
+  return parts.filter(Boolean).join(' · ');
+}
+
 /**
  * 街景查詢診斷列（純文字，供 UI 與測試；不含 token 內容）
  */
@@ -536,7 +670,11 @@ export function formatStreetDebug(d) {
           : d.tokenMly
             ? 'MLY|是'
             : '非 Client token';
-  const tok = `Token：${kindLabel}，長度 ${d.tokenLength}`;
+  const seg =
+    d.appIdLength != null && d.secretLength != null && (d.appIdLength > 0 || d.secretLength > 0)
+      ? `（app段${d.appIdLength}/尾段${d.secretLength}）`
+      : '';
+  const tok = `Token：${kindLabel}，長度 ${d.tokenLength}${seg}`;
   const counts = (d.radiusCounts ?? [])
     .map(({ radiusM, count, usableCount }) => {
       if (usableCount != null && usableCount !== count) {
@@ -557,10 +695,17 @@ export function formatStreetDebug(d) {
     parts.push(`授權：${auth}`, http);
   }
   if (counts) parts.push(counts);
-  if (d.apiErrorMessage) {
-    const raw = String(d.apiErrorMessage);
+  if (d.apiErrorMessage || d.apiErrorCode != null) {
+    const raw = d.apiErrorMessage ? String(d.apiErrorMessage) : '';
     const msg = raw.length > 200 ? `${raw.slice(0, 200)}…` : raw;
-    parts.push(`API：${msg}`);
+    if (d.apiErrorCode != null) {
+      const prefix = `API code ${d.apiErrorCode}${
+        d.apiErrorSubcode != null ? `/subcode ${d.apiErrorSubcode}` : ''
+      }`;
+      parts.push(msg ? `${prefix}: ${msg}` : prefix);
+    } else if (msg) {
+      parts.push(`API：${msg}`);
+    }
   }
   return parts.join(' · ');
 }

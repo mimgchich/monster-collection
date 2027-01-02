@@ -40,7 +40,8 @@
 2. **Register application** 後，點 **Access Token** 欄的 View，複製 **Client Token**（格式 `MLY|數字 app id|…`）。不要複製 **Client secret** 欄：它也以 `MLY|` 開頭，Graph API 會接受但回傳空資料。
 3. 在遊戲「🚶 街景逛街」面板貼上並按 **儲存**。Token 只存在本機瀏覽器 `localStorage` 鍵名 **`monster-mapillary-token`**，不會寫進程式碼或上傳到遊戲伺服器。
 4. 可按 **清除** 刪除本機 Token。台灣鄉下路況覆蓋較少；若附近無照片，請換地點或 **✈ 前往** 市區再試。
-5. 街景面板底部有 **診斷列**（小字）：顯示查詢座標、Token 結構（疑似 Client token／疑似 Client secret）、兩種授權嘗試（網址／標頭的 HTTP 與張數）、各半徑回傳張數與 API 錯誤原文，方便截圖回報問題（不會顯示 Token 內容）。
+5. 街景面板有 **🧪 測試台北101街景**（`btnStreetTestTaipei101`）：用輸入框目前 Token（未儲存亦可用）對台北 101 座標做最小 A/B 探測（`fields=id` vs 完整 fields），結果顯示在 `aria-live` 專區並給白話結論；**不會改變玩家位置**。
+6. 街景面板底部有 **診斷列**（小字）：顯示查詢座標、Token 結構與長度（含 app 段／尾段長度）、兩種授權嘗試（網址／標頭的 HTTP 與張數）、各半徑回傳張數與 API 錯誤（含 code/subcode），方便截圖回報問題（不會顯示 Token 內容）。
 
 ## 開發者檢查
 
@@ -62,7 +63,7 @@ node --check app.js game.js
 | `game.js` | 遊戲邏輯 |
 | `test-game.mjs` | Node 單元測試 |
 
-版本標記：**步道起點修正版（1/2）** · 靜態資源 `?v=20270102-7`
+版本標記：**街景診斷測試版（1/2）** · 靜態資源 `?v=20270102-8`
 
 3D 地圖可進入沉浸式全螢幕（`Fullscreen API` 鎖定 `#viewMap`，不支援時以 `body.fs-map` CSS 填滿 `100dvh`）。全螢幕時保留方向鍵、速度與附近怪獸疊層，右上角 **退出全螢幕**。3D 底圖缺磚時以海洋色背景與漸層填補，進入全螢幕會多次觸發 `resize` 減少黑邊。
 
