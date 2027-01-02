@@ -780,8 +780,8 @@ export function formatSpeedKmh(kmh) {
 }
 
 const REVERSE_MAIN_KEYS = ['county', 'city', 'state', 'town', 'municipality'];
-const REVERSE_DISTRICT_KEYS = ['city_district', 'district', 'borough', 'town'];
-const REVERSE_IGNORE_KEYS = new Set(['suburb', 'neighbourhood', 'quarter', 'hamlet']);
+const REVERSE_DISTRICT_KEYS = ['city_district', 'district', 'borough', 'town', 'municipality'];
+const REVERSE_IGNORE_KEYS = new Set(['suburb', 'neighbourhood', 'quarter', 'hamlet', 'village']);
 
 /** 噴射客機巡航約 250 m/s（≈900 km/h） */
 export const FLIGHT_SPEED_MPS = 250;
@@ -795,6 +795,7 @@ function reverseLabelRejected(v) {
   const t = v.trim();
   if (!t) return true;
   if (t.includes('次分區')) return true;
+  if (/[里村鄰]$/.test(t)) return true;
   return false;
 }
 
@@ -1191,6 +1192,244 @@ export function trailPrefetchRoutePoints(
  */
 export function mergeMapillaryImageLists(...lists) {
   return dedupeMapillaryImages(lists.flat().filter(Boolean));
+}
+
+/** 步道對位：路線兩側最大允許橫向距離（公尺） */
+export const TRAIL_PHOTO_MAX_LATERAL_M = 80;
+/** 步道對位：允許落在目前進度後方距離（公尺） */
+export const TRAIL_PHOTO_ALONG_BEHIND_M = 30;
+/** 步道對位：允許落在目前進度前方距離（公尺） */
+export const TRAIL_PHOTO_ALONG_AHEAD_M = 180;
+/** 步道對位：有罗盘角時，超過此方位差（度）排除；全不符合時保留最佳並標記 */
+export const TRAIL_PHOTO_MAX_HEADING_DIFF_DEG = 75;
+
+/**
+ * @param {number} refLat
+ */
+function localMetersScale(refLat) {
+  const latR = (refLat * Math.PI) / 180;
+  return { mPerLat: 110_540, mPerLng: 111_320 * Math.cos(latR) };
+}
+
+/**
+ * @param {number} lat
+ * @param {number} lng
+ * @param {number} refLat
+ * @param {number} refLng
+ * @param {{ mPerLat: number, mPerLng: number }} scale
+ */
+function latLngToLocalM(lat, lng, refLat, refLng, scale) {
+  return {
+    x: (lng - refLng) * scale.mPerLng,
+    y: (lat - refLat) * scale.mPerLat,
+  };
+}
+
+/**
+ * @param {number} px
+ * @param {number} py
+ * @param {number} ax
+ * @param {number} ay
+ * @param {number} bx
+ * @param {number} by
+ */
+function projectPointOntoSegmentLocal(px, py, ax, ay, bx, by) {
+  const dx = bx - ax;
+  const dy = by - ay;
+  const len2 = dx * dx + dy * dy;
+  if (len2 < 1e-12) {
+    return { t: 0, lateralM: Math.hypot(px - ax, py - ay), x: ax, y: ay };
+  }
+  let t = ((px - ax) * dx + (py - ay) * dy) / len2;
+  t = Math.max(0, Math.min(1, t));
+  const x = ax + t * dx;
+  const y = ay + t * dy;
+  return { t, lateralM: Math.hypot(px - x, py - y), x, y };
+}
+
+/**
+ * @param {MapillaryImageLike|object} img
+ * @returns {number|null}
+ */
+export function imageCompassAngle(img) {
+  const raw = img?.compass_angle;
+  const n = Number(raw);
+  if (!Number.isFinite(n)) return null;
+  return ((n % 360) + 360) % 360;
+}
+
+/**
+ * @param {number} a 0..360
+ * @param {number} b 0..360
+ * @returns {number} 0..180
+ */
+export function headingDiffDegrees(a, b) {
+  const da = ((a % 360) + 360) % 360;
+  const db = ((b % 360) + 360) % 360;
+  let d = Math.abs(da - db);
+  if (d > 180) d = 360 - d;
+  return d;
+}
+
+/**
+ * @param {{ lat: number, lng: number }[]} coords
+ * @param {number[]} cum
+ * @param {number} distM
+ * @param {number} [routeTotalM]
+ * @returns {number} 0..360
+ */
+export function routeBearingAtDistance(coords, cum, distM, routeTotalM) {
+  const total = routeTotalM ?? cum[cum.length - 1] ?? 0;
+  const eps = Math.min(3, Math.max(1, total * 0.001));
+  const a = positionAtRouteDistance(coords, cum, distM);
+  const b = positionAtRouteDistance(coords, cum, Math.min(total, distM + eps));
+  return bearingDegrees(a, b);
+}
+
+/**
+ * 將 Mapillary 影像座標投影到路線折線（最近線段、本地公尺）
+ * @param {MapillaryImageLike|object} img
+ * @param {{ lat: number, lng: number }[]} routeCoords
+ * @param {number[]} routeCumDist
+ * @returns {{ routeDistanceM: number, lateralM: number, segmentIndex: number }|null}
+ */
+export function projectTrailImageOntoRoute(img, routeCoords, routeCumDist) {
+  const ic = imageCoordinates(img);
+  if (!ic || !routeCoords?.length || !routeCumDist?.length) return null;
+  const imgLng = ic[0];
+  const imgLat = ic[1];
+  if (![imgLat, imgLng].every(Number.isFinite)) return null;
+
+  let best = null;
+  for (let i = 1; i < routeCoords.length; i += 1) {
+    const refLat = (routeCoords[i - 1].lat + routeCoords[i].lat) / 2;
+    const refLng = (routeCoords[i - 1].lng + routeCoords[i].lng) / 2;
+    const scale = localMetersScale(refLat);
+    const a = latLngToLocalM(routeCoords[i - 1].lat, routeCoords[i - 1].lng, refLat, refLng, scale);
+    const b = latLngToLocalM(routeCoords[i].lat, routeCoords[i].lng, refLat, refLng, scale);
+    const p = latLngToLocalM(imgLat, imgLng, refLat, refLng, scale);
+    const proj = projectPointOntoSegmentLocal(p.x, p.y, a.x, a.y, b.x, b.y);
+    const segLen = (routeCumDist[i] ?? 0) - (routeCumDist[i - 1] ?? 0);
+    const routeDistanceM = (routeCumDist[i - 1] ?? 0) + proj.t * segLen;
+    if (!best || proj.lateralM < best.lateralM) {
+      best = { routeDistanceM, lateralM: proj.lateralM, segmentIndex: i };
+    }
+  }
+  return best;
+}
+
+/**
+ * @typedef {Object} TrailRoutePhotoEntry
+ * @property {MapillaryImageLike} image
+ * @property {number} distanceM 橫向距路線（公尺）
+ * @property {number} routeDistanceM 沿路距離
+ * @property {number} alongOffsetM 相對目前 routeDoneM
+ * @property {number|null} headingDiffDeg
+ * @property {boolean} [headingMisaligned]
+ */
+
+/**
+ * @typedef {Object} TrailRoutePhotoNearest
+ * @property {MapillaryImageLike} image
+ * @property {number} lateralM
+ * @property {number} alongOffsetM
+ * @property {number} routeDistanceM
+ */
+
+/**
+ * @param {TrailRoutePhotoEntry} a
+ * @param {TrailRoutePhotoEntry} b
+ */
+function compareTrailRoutePhotoEntries(a, b) {
+  const aBehind = a.alongOffsetM < 0 ? 1 : 0;
+  const bBehind = b.alongOffsetM < 0 ? 1 : 0;
+  if (aBehind !== bBehind) return aBehind - bBehind;
+  if (a.alongOffsetM !== b.alongOffsetM) return a.alongOffsetM - b.alongOffsetM;
+  if (a.distanceM !== b.distanceM) return a.distanceM - b.distanceM;
+  const ah = a.headingDiffDeg ?? 180;
+  const bh = b.headingDiffDeg ?? 180;
+  return ah - bh;
+}
+
+/**
+ * 依路線進度篩選／排序步道街景（非直線距離玩家）
+ * @param {MapillaryImageLike[]} images
+ * @param {{ lat: number, lng: number }[]} routeCoords
+ * @param {number[]} routeCumDist
+ * @param {number} routeDoneM
+ * @param {{
+ *   maxLateralM?: number,
+ *   alongBehindM?: number,
+ *   alongAheadM?: number,
+ *   maxHeadingDiffDeg?: number,
+ * }} [options]
+ * @returns {{
+ *   qualified: TrailRoutePhotoEntry[],
+ *   nearest: TrailRoutePhotoNearest|null,
+ *   allHeadingMisaligned?: boolean,
+ * }}
+ */
+export function selectTrailRoutePhotos(images, routeCoords, routeCumDist, routeDoneM, options = {}) {
+  const maxLateral = options.maxLateralM ?? TRAIL_PHOTO_MAX_LATERAL_M;
+  const behindM = options.alongBehindM ?? TRAIL_PHOTO_ALONG_BEHIND_M;
+  const aheadM = options.alongAheadM ?? TRAIL_PHOTO_ALONG_AHEAD_M;
+  const maxHeading = options.maxHeadingDiffDeg ?? TRAIL_PHOTO_MAX_HEADING_DIFF_DEG;
+  const done = Math.max(0, Number(routeDoneM) || 0);
+  const totalM = routeCumDist?.length ? routeCumDist[routeCumDist.length - 1] : 0;
+
+  /** @type {TrailRoutePhotoEntry[]} */
+  const inWindow = [];
+  /** @type {TrailRoutePhotoNearest|null} */
+  let nearest = null;
+
+  for (const img of images ?? []) {
+    const proj = projectTrailImageOntoRoute(img, routeCoords, routeCumDist);
+    if (!proj) continue;
+    const alongOffsetM = proj.routeDistanceM - done;
+    if (!nearest || proj.lateralM < nearest.lateralM) {
+      nearest = {
+        image: img,
+        lateralM: proj.lateralM,
+        alongOffsetM,
+        routeDistanceM: proj.routeDistanceM,
+      };
+    }
+    if (proj.lateralM > maxLateral) continue;
+    if (alongOffsetM < -behindM || alongOffsetM > aheadM) continue;
+
+    const routeBearing = routeBearingAtDistance(routeCoords, routeCumDist, proj.routeDistanceM, totalM);
+    const compass = imageCompassAngle(img);
+    /** @type {TrailRoutePhotoEntry} */
+    const entry = {
+      image: img,
+      distanceM: proj.lateralM,
+      routeDistanceM: proj.routeDistanceM,
+      alongOffsetM,
+      headingDiffDeg: compass != null ? headingDiffDegrees(compass, routeBearing) : null,
+    };
+    inWindow.push(entry);
+  }
+
+  if (!inWindow.length) {
+    return { qualified: [], nearest };
+  }
+
+  const withCompass = inWindow.filter((e) => e.headingDiffDeg != null);
+  let qualified = inWindow;
+  if (withCompass.length > 0) {
+    const aligned = inWindow.filter((e) => e.headingDiffDeg == null || e.headingDiffDeg <= maxHeading);
+    if (aligned.length > 0) {
+      qualified = aligned;
+    } else {
+      qualified = inWindow
+        .map((e) => ({ ...e, headingMisaligned: true }))
+        .sort(compareTrailRoutePhotoEntries);
+      return { qualified, nearest, allHeadingMisaligned: true };
+    }
+  }
+
+  qualified.sort(compareTrailRoutePhotoEntries);
+  return { qualified, nearest };
 }
 
 /**

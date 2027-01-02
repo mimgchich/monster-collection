@@ -85,6 +85,14 @@ import {
   trailPrefetchRoutePoints,
   mergeMapillaryImageLists,
   sortTrailImagesByPosition,
+  selectTrailRoutePhotos,
+  projectTrailImageOntoRoute,
+  TRAIL_PHOTO_MAX_LATERAL_M,
+  TRAIL_PHOTO_ALONG_BEHIND_M,
+  TRAIL_PHOTO_ALONG_AHEAD_M,
+  TRAIL_PHOTO_MAX_HEADING_DIFF_DEG,
+  headingDiffDegrees,
+  routeBearingAtDistance,
   TRAIL_TAP_STEP_M,
   MAPILLARY_SEARCH_RADIUS_TRAIL_STEPS_M,
   isUsableTrailImage,
@@ -176,6 +184,27 @@ assert(
 );
 assert(pickCountyLabel({ country: '日本' }, '') === '日本', '僅國家');
 assert(pickCountyLabel(null, 'London, Greater London, England') === 'London', '空 address fallback display_name');
+assert(
+  pickCountyLabel(
+    { county: '宜蘭縣', town: '羅東鎮', village: '大新里', country: '台灣' },
+    '',
+  ) === '宜蘭縣・羅東鎮',
+  '宜蘭縣 town 優先於 village',
+);
+assert(
+  pickCountyLabel(
+    { county: '宜蘭縣', district: '大新里', town: '羅東鎮', country: '台灣' },
+    '',
+  ) === '宜蘭縣・羅東鎮',
+  '拒絕里當 district、採 town',
+);
+assert(
+  pickCountyLabel(
+    { county: '臺北市', city_district: '信義區', suburb: '三張犁次分區', country: '臺灣' },
+    '',
+  ) === '臺北市・信義區',
+  '台北 suburb 不影響區',
+);
 
 const twpStart = { lat: 25.08, lng: 121.23 };
 const twpEnd = { lat: 35.77, lng: 140.39 };
@@ -753,6 +782,90 @@ const sorted = sortTrailImagesByPosition(
 );
 assert(sorted[0].image.id === 'y', 'sort 最近優先');
 
+const trailRouteEast = [
+  { lat: 25.0, lng: 121.0 },
+  { lat: 25.0, lng: 121.01 },
+];
+const trailCumEast = routeCumulativeDistances(trailRouteEast);
+const trailDoneEast = 300;
+const onRouteAhead = positionAtRouteDistance(trailRouteEast, trailCumEast, trailDoneEast + 40);
+const onRouteAligned = {
+  id: 'on-ahead',
+  geometry: { coordinates: [onRouteAhead.lng, onRouteAhead.lat] },
+  compass_angle: 90,
+  thumb_1024_url: 'https://example.com/a.jpg',
+};
+const farAlongPos = positionAtRouteDistance(trailRouteEast, trailCumEast, trailDoneEast + 250);
+const lateral74 = {
+  id: 'lat74',
+  geometry: {
+    coordinates: [farAlongPos.lng, farAlongPos.lat + 74 / 110_540],
+  },
+  compass_angle: 90,
+  thumb_1024_url: 'https://example.com/b.jpg',
+};
+const farLateral = {
+  id: 'lat90',
+  geometry: {
+    coordinates: [onRouteAhead.lng, onRouteAhead.lat + 90 / 110_540],
+  },
+  thumb_1024_url: 'https://example.com/c.jpg',
+};
+const farAlong = positionAtRouteDistance(trailRouteEast, trailCumEast, trailDoneEast + 250);
+const farAlongImg = {
+  id: 'far-along',
+  geometry: { coordinates: [farAlong.lng, farAlong.lat] },
+  thumb_1024_url: 'https://example.com/d.jpg',
+};
+const behindPt = positionAtRouteDistance(trailRouteEast, trailCumEast, trailDoneEast - 50);
+const behindImg = {
+  id: 'behind',
+  geometry: { coordinates: [behindPt.lng, behindPt.lat] },
+  thumb_1024_url: 'https://example.com/e.jpg',
+};
+const opposite = {
+  id: 'opp',
+  geometry: { coordinates: [onRouteAhead.lng, onRouteAhead.lat] },
+  compass_angle: 270,
+  thumb_1024_url: 'https://example.com/f.jpg',
+};
+
+assert(
+  TRAIL_PHOTO_MAX_LATERAL_M === 80 &&
+    TRAIL_PHOTO_ALONG_BEHIND_M === 30 &&
+    TRAIL_PHOTO_ALONG_AHEAD_M === 180 &&
+    TRAIL_PHOTO_MAX_HEADING_DIFF_DEG === 75,
+  '步道對位常數',
+);
+
+const selAhead = selectTrailRoutePhotos(
+  [lateral74, onRouteAligned, farLateral, farAlongImg, behindImg],
+  trailRouteEast,
+  trailCumEast,
+  trailDoneEast,
+);
+assert(selAhead.qualified[0].image.id === 'on-ahead', '沿路前方對齊優先');
+assert(!selAhead.qualified.some((e) => e.image.id === 'lat90'), '>80m 橫向排除');
+assert(!selAhead.qualified.some((e) => e.image.id === 'far-along'), '超出前方窗口排除');
+assert(!selAhead.qualified.some((e) => e.image.id === 'behind'), '超出後方窗口排除');
+assert(!selAhead.qualified.some((e) => e.image.id === 'lat74'), '74m 橫偏但沿路過遠排除');
+
+const selHeading = selectTrailRoutePhotos([opposite, onRouteAligned], trailRouteEast, trailCumEast, trailDoneEast);
+assert(
+  selHeading.qualified.length === 1 && selHeading.qualified[0].image.id === 'on-ahead',
+  '反向拍摄 deprioritized',
+);
+
+const onlyOpp = selectTrailRoutePhotos([opposite], trailRouteEast, trailCumEast, trailDoneEast);
+assert(onlyOpp.qualified.length === 1 && onlyOpp.qualified[0].headingMisaligned === true, '全错位仍保留最佳');
+
+const noneQual = selectTrailRoutePhotos([farLateral], trailRouteEast, trailCumEast, trailDoneEast);
+assert(noneQual.qualified.length === 0, '無合格照');
+assert(noneQual.nearest?.image.id === 'lat90' && noneQual.nearest.lateralM > 80, '最近候選回報');
+
+const proj = projectTrailImageOntoRoute(onRouteAligned, trailRouteEast, trailCumEast);
+assert(proj && proj.lateralM < 2, '投影橫向近零');
+
 const luodongMocks = [
   {
     display_name: '羅東車站前行廣場, 台北市中正區, 臺灣',
@@ -778,8 +891,9 @@ assert(routeStartUsesCurrentLocation(true, '羅東火車站'), '勾選起點用�
 assert(nominatimRouteSearchQuery('羅東火車站').includes('台灣'), '中文路線查詢補台灣');
 assert(!nominatimRouteSearchQuery('Tokyo').includes('台灣'), '國外地名不強加台灣');
 
-assert(appJsSource.includes('街景診斷測試版（1/2）'), 'app.js 含新版本標記');
-assert(appJsSource.includes("ASSET_V = '20270102-8'"), 'app.js ASSET_V 20270102-8');
+assert(appJsSource.includes('步道照片對位版（1/2）'), 'app.js 含新版本標記');
+assert(appJsSource.includes("ASSET_V = '20270102-9'"), 'app.js ASSET_V 20270102-9');
+assert(appJsSource.includes('selectTrailRoutePhotos'), 'app.js 步道路線選圖');
 assert(appJsSource.includes('btnStreetTestTaipei101'), 'app.js 台北101探測按鈕');
 assert(appJsSource.includes('resetCountyHudForRouteStart'), 'app.js 路線起點重設縣市 HUD');
 assert(appJsSource.includes('pickBestNominatimSearchResult'), 'app.js 使用 geocode 挑選');
@@ -797,8 +911,8 @@ assert(
   appJsSource.includes('TRAIL_SPEED_STORAGE_KEY') || appJsSource.includes(TRAIL_SPEED_STORAGE_KEY),
   'app.js trail speed key',
 );
-assert(indexHtml.includes('街景診斷測試版（1/2）'), 'index.html 含版本標記');
-assert(indexHtml.includes('20270102-8'), 'index.html 靜態資源 v=20270102-8');
+assert(indexHtml.includes('步道照片對位版（1/2）'), 'index.html 含版本標記');
+assert(indexHtml.includes('20270102-9'), 'index.html 靜態資源 v=20270102-9');
 assert(indexHtml.includes('id="btnStreetTestTaipei101"'), 'index 台北101探測按鈕');
 assert(indexHtml.includes('id="streetProbeResult"'), 'index 探測結果區');
 assert(indexHtml.includes('id="trailStreetDebug"'), 'index 步道診斷列');
