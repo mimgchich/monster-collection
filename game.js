@@ -265,6 +265,214 @@ export function formatTrafficCamViewportStatus(totalCount, inViewportCount, near
   return msg;
 }
 
+/** @type {number} zoom >= 此值時顯示單支 📹 標記 */
+export const TRAFFIC_CAM_INDIVIDUAL_ZOOM = 13;
+
+/**
+ * @param {number} zoom
+ * @returns {number} 網格邊長（度）
+ */
+export function trafficCamGridCellDeg(zoom) {
+  const z = Number(zoom) || 0;
+  if (z >= 12) return 0.045;
+  if (z >= 11) return 0.07;
+  if (z >= 10) return 0.12;
+  if (z >= 9) return 0.2;
+  return 0.35;
+}
+
+/**
+ * @param {TrafficCamLike} cam
+ * @param {number} cellDeg
+ */
+export function trafficCamClusterCellKey(cam, cellDeg) {
+  const latIdx = Math.floor(cam.lat / cellDeg);
+  const lonIdx = Math.floor(cam.lon / cellDeg);
+  return `${latIdx}:${lonIdx}`;
+}
+
+/**
+ * @typedef {{ key: string, count: number, lat: number, lon: number, cameras: TrafficCamLike[] }} TrafficCamCluster
+ */
+
+/**
+ * @param {TrafficCamLike[]} cameras
+ * @param {number} cellDeg
+ * @returns {TrafficCamCluster[]}
+ */
+export function clusterTrafficCamsByGrid(cameras, cellDeg) {
+  if (!cameras?.length || !(cellDeg > 0)) return [];
+  /** @type {Map<string, { key: string, cameras: TrafficCamLike[], latSum: number, lonSum: number }>} */
+  const buckets = new Map();
+  for (const cam of cameras) {
+    const key = trafficCamClusterCellKey(cam, cellDeg);
+    let b = buckets.get(key);
+    if (!b) {
+      b = { key, cameras: [], latSum: 0, lonSum: 0 };
+      buckets.set(key, b);
+    }
+    b.cameras.push(cam);
+    b.latSum += cam.lat;
+    b.lonSum += cam.lon;
+  }
+  const out = [];
+  for (const b of buckets.values()) {
+    const n = b.cameras.length;
+    out.push({
+      key: b.key,
+      count: n,
+      lat: b.latSum / n,
+      lon: b.lonSum / n,
+      cameras: b.cameras,
+    });
+  }
+  return out;
+}
+
+/**
+ * @param {TrafficCamCluster} cluster
+ * @param {number} south
+ * @param {number} west
+ * @param {number} north
+ * @param {number} east
+ */
+export function trafficCamClusterIntersectsBounds(cluster, south, west, north, east) {
+  if (!cluster) return false;
+  if (
+    cluster.lat >= south &&
+    cluster.lat <= north &&
+    cluster.lon >= west &&
+    cluster.lon <= east
+  ) {
+    return true;
+  }
+  for (const cam of cluster.cameras) {
+    if (cam.lat >= south && cam.lat <= north && cam.lon >= west && cam.lon <= east) return true;
+  }
+  return false;
+}
+
+/**
+ * @param {TrafficCamCluster[]} clusters
+ * @param {number} south
+ * @param {number} west
+ * @param {number} north
+ * @param {number} east
+ * @returns {{ clusterCount: number, camCount: number }}
+ */
+export function countTrafficCamClustersInBounds(clusters, south, west, north, east) {
+  let clusterCount = 0;
+  let camCount = 0;
+  for (const c of clusters) {
+    if (trafficCamClusterIntersectsBounds(c, south, west, north, east)) {
+      clusterCount += 1;
+      camCount += c.count;
+    }
+  }
+  return { clusterCount, camCount };
+}
+
+/**
+ * @param {number} currentZoom
+ * @param {number} [maxZoom=18]
+ */
+export function trafficCamClusterClickZoom(currentZoom, maxZoom = 18) {
+  const z = Number(currentZoom) || 0;
+  return Math.min(maxZoom, Math.max(TRAFFIC_CAM_INDIVIDUAL_ZOOM, z + 2));
+}
+
+/**
+ * @typedef {'none'|'individual'|'cluster'} TrafficCamMapDisplayMode
+ */
+
+/**
+ * @param {TrafficCamLike[]} cameras
+ * @param {number} zoom
+ * @param {number} south
+ * @param {number} west
+ * @param {number} north
+ * @param {number} east
+ */
+export function buildTrafficCamMapDisplayPlan(cameras, zoom, south, west, north, east) {
+  const total = cameras?.length ?? 0;
+  if (!total) {
+    return {
+      mode: /** @type {TrafficCamMapDisplayMode} */ ('none'),
+      total: 0,
+      inViewCount: 0,
+      visibleClusterCount: 0,
+      individuals: /** @type {TrafficCamLike[]} */ ([]),
+      clusters: /** @type {TrafficCamCluster[]} */ ([]),
+    };
+  }
+  const z = Number(zoom) || 0;
+  if (z >= TRAFFIC_CAM_INDIVIDUAL_ZOOM) {
+    return {
+      mode: 'individual',
+      total,
+      inViewCount: countTrafficCamsInBounds(cameras, south, west, north, east),
+      visibleClusterCount: 0,
+      individuals: cameras,
+      clusters: [],
+    };
+  }
+  const cellDeg = trafficCamGridCellDeg(z);
+  const allClusters = clusterTrafficCamsByGrid(cameras, cellDeg);
+  const visible = allClusters.filter((c) =>
+    trafficCamClusterIntersectsBounds(c, south, west, north, east),
+  );
+  const { clusterCount, camCount } = countTrafficCamClustersInBounds(
+    allClusters,
+    south,
+    west,
+    north,
+    east,
+  );
+  return {
+    mode: 'cluster',
+    total,
+    inViewCount: camCount,
+    visibleClusterCount: clusterCount,
+    individuals: [],
+    clusters: visible,
+  };
+}
+
+/**
+ * @param {number} totalCount
+ * @param {number} inViewportCount
+ * @param {{ cam: TrafficCamLike, distanceM: number }|null|undefined} nearest
+ * @param {{ clustered?: boolean, visibleClusterCount?: number, in3d?: boolean }} [opts]
+ */
+export function formatTrafficCamMapMarkerStatus(
+  totalCount,
+  inViewportCount,
+  nearest,
+  opts = {},
+) {
+  const clustered = Boolean(opts.clustered);
+  const visibleClusterCount = opts.visibleClusterCount ?? 0;
+  const in3d = Boolean(opts.in3d);
+  let msg = `宜蘭即時路況・畫面內 ${inViewportCount} 支・共 ${totalCount} 支`;
+  if (clustered) {
+    msg += `・群組 ${visibleClusterCount} 個`;
+    msg += '｜縮小顯示群組數字，點群組放大，放大後點📹看影像';
+  } else {
+    msg += '｜點📹看即時影像';
+  }
+  if (in3d) msg += '（3D 地圖標記）';
+  if (nearest?.cam) {
+    const label = trafficCamShortLabel(nearest.cam);
+    const dist = formatTrafficCamDistanceLabel(nearest.distanceM);
+    if (inViewportCount === 0) {
+      msg += `，最近 ${label} ${dist}，點下方跳過去`;
+    } else {
+      msg += `，最近 ${label} ${dist}`;
+    }
+  }
+  return msg;
+}
+
 /**
  * @param {number} lat1
  * @param {number} lon1

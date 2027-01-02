@@ -98,6 +98,12 @@ import {
   nearestTrafficCamsToPoint,
   trafficCamShortLabel,
   formatTrafficCamViewportStatus,
+  TRAFFIC_CAM_INDIVIDUAL_ZOOM,
+  clusterTrafficCamsByGrid,
+  trafficCamGridCellDeg,
+  buildTrafficCamMapDisplayPlan,
+  trafficCamClusterClickZoom,
+  formatTrafficCamMapMarkerStatus,
   TRAIL_PHOTO_ALONG_BEHIND_M,
   TRAIL_PHOTO_ALONG_AHEAD_M,
   TRAIL_PHOTO_MAX_HEADING_DIFF_DEG,
@@ -1012,8 +1018,8 @@ assert(
   'Asakusa 結構化 Nominatim 參數',
 );
 
-assert(appJsSource.includes('路況影像版（1/2）'), 'app.js 含新版本標記');
-assert(appJsSource.includes("ASSET_V = '20270102-17'"), 'app.js ASSET_V 20270102-17');
+assert(appJsSource.includes('路況地圖標記版（1/2）'), 'app.js 含新版本標記');
+assert(appJsSource.includes("ASSET_V = '20270102-18'"), 'app.js ASSET_V 20270102-18');
 assert(appJsSource.includes('pickTrailPhotoForRouteDistance'), 'app.js 步道沿路選圖');
 assert(appJsSource.includes('已暫停，照片停在目前位置'), 'app.js 暫停照片文案');
 assert(appJsSource.includes('matchedVariant'), 'app.js geocode 回傳 matchedVariant');
@@ -1039,8 +1045,8 @@ assert(
   appJsSource.includes('TRAIL_SPEED_STORAGE_KEY') || appJsSource.includes(TRAIL_SPEED_STORAGE_KEY),
   'app.js trail speed key',
 );
-assert(indexHtml.includes('路況影像版（1/2）'), 'index.html 含版本標記');
-assert(indexHtml.includes('20270102-17'), 'index.html 靜態資源 v=20270102-17');
+assert(indexHtml.includes('路況地圖標記版（1/2）'), 'index.html 含版本標記');
+assert(indexHtml.includes('20270102-18'), 'index.html 靜態資源 v=20270102-18');
 assert(indexHtml.includes('id="btnTrafficCams"'), 'index 含即時路況按鈕');
 assert(indexHtml.includes('id="trafficCamStatus"'), 'index 含路況狀態列');
 assert(indexHtml.includes('id="btnStreetTestTaipei101"'), 'index 台北101探測按鈕');
@@ -1224,11 +1230,17 @@ for (const cam of camerasYilan.cameras) {
   assert(/^https:\/\/[^/]+\.thb\.gov\.tw/.test(cam.snapshot), `鏡頭 ${cam.id} snapshot 為 thb.gov.tw https`);
 }
 assert(appJsSource.includes('toggleTrafficCams'), 'app.js 含路況 toggle');
-assert(appJsSource.includes('bringTrafficCamsTo2dView'), 'app.js 3D 中路況改回 2D');
+assert(appJsSource.includes('refreshTrafficCamMarkers3d'), 'app.js 3D 路況地圖標記');
 assert(
-  /function toggleTrafficCams\(\)[\s\S]*?if \(view3d\)[\s\S]*?bringTrafficCamsTo2dView/.test(appJsSource),
-  'toggleTrafficCams 在 3D 時呼叫 bringTrafficCamsTo2dView 而非直接關閉',
+  !appJsSource.includes('bringTrafficCamsTo2dView'),
+  'app.js 不再強制 3D 切回 2D 顯示路況',
 );
+assert(
+  appJsSource.includes('syncTrafficCamMarkersForViewMode'),
+  'app.js 2D/3D 切換同步路況標記',
+);
+assert(appJsSource.includes('trafficCamClusterIcon'), 'app.js 路況群組標記');
+assert(appJsSource.includes('buildTrafficCamMapDisplayPlan'), 'app.js 使用叢集顯示計畫');
 assert(appJsSource.includes('scrollTrafficCamUiIntoView'), 'app.js 路況面板 scrollIntoView');
 assert(
   /scrollTrafficCamUiIntoView[\s\S]*?fs-map/.test(appJsSource),
@@ -1273,14 +1285,73 @@ assert(
   luodongStatusZero.includes('目前畫面內 0 支') && luodongStatusZero.includes('點下方跳過去'),
   '畫面內 0 支時狀態文案含提示',
 );
+
+assert(TRAFFIC_CAM_INDIVIDUAL_ZOOM === 13, '單支標記 zoom 門檻為 13');
+const luodongSouth = LUODONG_LAT - 0.04;
+const luodongNorth = LUODONG_LAT + 0.04;
+const luodongWest = LUODONG_LON - 0.05;
+const luodongEast = LUODONG_LON + 0.05;
+const luodongPlanCluster = buildTrafficCamMapDisplayPlan(
+  camerasYilan.cameras,
+  11,
+  luodongSouth,
+  luodongWest,
+  luodongNorth,
+  luodongEast,
+);
+assert(luodongPlanCluster.mode === 'cluster', '羅東 zoom11 為群組模式');
+assert(luodongPlanCluster.inViewCount > 0, '羅東 zoom11 畫面內鏡頭數 > 0');
+assert(luodongPlanCluster.clusters.length > 0, '羅東 zoom11 有可見群組');
+const clusterCamSum = luodongPlanCluster.clusters.reduce((s, c) => s + c.count, 0);
+assert(
+  clusterCamSum >= luodongPlanCluster.inViewCount,
+  '羅東群組內鏡頭數與畫面內統計一致',
+);
+const luodongPlanIndividual = buildTrafficCamMapDisplayPlan(
+  camerasYilan.cameras,
+  14,
+  luodongSouth,
+  luodongWest,
+  luodongNorth,
+  luodongEast,
+);
+assert(luodongPlanIndividual.mode === 'individual', '羅東 zoom14 為單支模式');
+assert(luodongPlanIndividual.individuals.length === 212, 'zoom14 單支模式含全宜蘭 212 支');
+assert(luodongPlanIndividual.inViewCount > 0, '羅東 zoom14 畫面內至少 1 支');
+
+const cellDeg11 = trafficCamGridCellDeg(11);
+const allClusters11 = clusterTrafficCamsByGrid(camerasYilan.cameras, cellDeg11);
+const totalInClusters = allClusters11.reduce((s, c) => s + c.count, 0);
+assert(totalInClusters === 212, '全宜蘭網格叢集加總為 212 支');
+for (const c of allClusters11) {
+  assert(c.count >= 1 && Number.isFinite(c.lat) && Number.isFinite(c.lon), '群組質心有效');
+  const latAvg =
+    c.cameras.reduce((sum, cam) => sum + cam.lat, 0) / c.cameras.length;
+  const lonAvg =
+    c.cameras.reduce((sum, cam) => sum + cam.lon, 0) / c.cameras.length;
+  assert(Math.abs(c.lat - latAvg) < 1e-9 && Math.abs(c.lon - lonAvg) < 1e-9, '群組質心為平均座標');
+}
+assert(trafficCamClusterClickZoom(10) >= TRAFFIC_CAM_INDIVIDUAL_ZOOM, '點群組至少放大至單支門檻');
+assert(trafficCamClusterClickZoom(10) === 13, 'zoom10 點群組目標至少 zoom13');
+assert(
+  formatTrafficCamMapMarkerStatus(212, 5, luodongFirst, { clustered: true, visibleClusterCount: 2 }).includes(
+    '群組 2 個',
+  ),
+  '群組狀態文案含群組數',
+);
+assert(
+  styleCss.includes('traffic-cam-cluster-marker') && styleCss.includes('traffic-cam-marker3d'),
+  'style 路況群組與 3D 標記',
+);
 assert(
   /iconSize:\s*\[36,\s*36\]/.test(appJsSource) || appJsSource.includes('iconSize: [36, 36]'),
   '路況標記 iconSize >= 36',
 );
 assert(appJsSource.includes('zIndexOffset') && appJsSource.includes('TRAFFIC_CAM_MARKER_Z'), '路況 zIndexOffset');
 assert(
-  appJsSource.includes('countTrafficCamsInBounds') && appJsSource.includes('buildTrafficCamStatusMessage'),
-  'app.js 畫面內鏡頭數狀態邏輯',
+  appJsSource.includes('formatTrafficCamMapMarkerStatus') &&
+    appJsSource.includes('buildTrafficCamStatusMessage'),
+  'app.js 畫面內鏡頭數與群組狀態邏輯',
 );
 assert(
   indexHtml.includes('id="trafficCamNearestPanel"') &&

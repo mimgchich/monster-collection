@@ -410,6 +410,67 @@ h1, h2 {
   filter: drop-shadow(0 1px 1px rgba(0, 0, 0, 0.35));
 }
 
+.leaflet-marker-icon.traffic-cam-cluster-marker {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 44px !important;
+  height: 44px !important;
+  margin-left: -22px !important;
+  margin-top: -22px !important;
+  background: linear-gradient(145deg, #fde68a, #f59e0b);
+  border: 3px solid #1e293b;
+  border-radius: 50%;
+  box-shadow:
+    0 0 0 2px #fff,
+    0 3px 10px rgba(0, 0, 0, 0.5);
+  cursor: pointer;
+}
+
+.traffic-cam-cluster-badge {
+  font-size: 0.72rem;
+  font-weight: 800;
+  line-height: 1;
+  color: #1e293b;
+  white-space: nowrap;
+}
+
+.leaflet-tooltip.traffic-cam-marker-tooltip {
+  font-size: 0.75rem;
+  font-weight: 600;
+  padding: 4px 8px;
+}
+
+.traffic-cam-marker3d,
+.traffic-cam-cluster3d {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 36px;
+  min-height: 36px;
+  padding: 0 6px;
+  margin: 0;
+  border: 3px solid #1e293b;
+  border-radius: 50%;
+  background: linear-gradient(145deg, #fbbf24, #f59e0b);
+  box-shadow:
+    0 0 0 2px #fff,
+    0 2px 8px rgba(0, 0, 0, 0.45);
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+.traffic-cam-cluster3d {
+  min-width: 44px;
+  min-height: 44px;
+  font-size: 0.72rem;
+  font-weight: 800;
+  color: #1e293b;
+  background: linear-gradient(145deg, #fde68a, #f59e0b);
+}
+
 .traffic-cam-nearest-panel {
   flex: 1 1 100%;
   display: flex;

@@ -75,23 +75,23 @@ import {
   normalizeTrailSpeedKmh,
   trailSpeedMps,
   trailSpeedKmh,
-  countTrafficCamsInBounds,
   trafficCamShortLabel,
   formatTrafficCamDistanceLabel,
   nearestTrafficCamsToPoint,
-  formatTrafficCamViewportStatus,
-} from './game.js?v=20270102-17';
+  buildTrafficCamMapDisplayPlan,
+  formatTrafficCamMapMarkerStatus,
+  trafficCamClusterClickZoom,
+} from './game.js?v=20270102-18';
 
 const STORAGE_KEY = 'monster-satellite-v1';
 const MAPILLARY_TOKEN_KEY = 'monster-mapillary-token';
 const MOVE_SPEED_KEY = 'monster-move-speed-multiplier';
-const ASSET_V = '20270102-17';
-const VERSION_LABEL = '路況影像版（1/2）';
+const ASSET_V = '20270102-18';
+const VERSION_LABEL = '路況地圖標記版（1/2）';
 const TRAFFIC_CAM_MARKER_Z = 1500;
 const TRAFFIC_CAM_FLY_ZOOM_MIN = 15;
 const TRAFFIC_CAM_JSON = `cameras-yilan.json?v=${ASSET_V}`;
 const TRAFFIC_CAM_ATTRIBUTION = '影像：交通部公路局（政府資料開放授權條款第1版）';
-const TRAFFIC_CAM_VIEWPORT_ZOOM = 12;
 const NOMINATIM_SEARCH_INTERVAL_MS = 1100;
 const TRAIL_MAP_ZOOM_2D = 16;
 const OSRM_ROUTE_BASE = 'https://router.project-osrm.org';
@@ -232,6 +232,9 @@ let trafficCamLayer = null;
 const trafficCamMarkersById = new Map();
 let trafficCamSnapshotTimer = /** @type {ReturnType<typeof setInterval>|null} */ (null);
 let trafficCamMapSyncBound = false;
+/** @type {import('maplibre-gl').Marker[]} */
+let trafficCamMarkers3d = [];
+let trafficCamMap3dSyncBound = false;
 let trafficCamDeferMarkerRefresh = false;
 let trafficCamFlyPopupOpened = false;
 /** @type {object|null} */
@@ -1797,6 +1800,119 @@ function trafficCamMarkerIcon() {
   });
 }
 
+function trafficCamClusterIcon(count) {
+  const n = Math.max(1, count | 0);
+  return L.divIcon({
+    className: 'traffic-cam-cluster-marker',
+    html: `<span class="traffic-cam-cluster-badge" aria-hidden="true">📹${n}</span>`,
+    iconSize: [44, 44],
+    iconAnchor: [22, 22],
+  });
+}
+
+function createTrafficCamClusterElement(count) {
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = 'traffic-cam-cluster3d';
+  btn.setAttribute('aria-label', `路況鏡頭群組 ${count} 支`);
+  btn.textContent = `📹${count}`;
+  return btn;
+}
+
+function createTrafficCamIndividualElement(cam) {
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = 'traffic-cam-marker3d';
+  btn.setAttribute('aria-label', trafficCamShortLabel(cam));
+  btn.innerHTML = '<span aria-hidden="true">📹</span>';
+  btn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    selectTrafficCam(cam);
+  });
+  return btn;
+}
+
+/**
+ * @returns {{ zoom: number, south: number, west: number, north: number, east: number, centerLat: number, centerLng: number }|null}
+ */
+function getTrafficCamMapViewState() {
+  if (view3d && map3dReady && map3d) {
+    const b = map3d.getBounds();
+    const c = map3d.getCenter();
+    return {
+      zoom: map3d.getZoom(),
+      south: b.getSouth(),
+      west: b.getWest(),
+      north: b.getNorth(),
+      east: b.getEast(),
+      centerLat: c.lat,
+      centerLng: c.lng,
+    };
+  }
+  if (map) {
+    const b = map.getBounds();
+    const c = map.getCenter();
+    return {
+      zoom: map.getZoom(),
+      south: b.getSouth(),
+      west: b.getWest(),
+      north: b.getNorth(),
+      east: b.getEast(),
+      centerLat: c.lat,
+      centerLng: c.lng,
+    };
+  }
+  return null;
+}
+
+function clearTrafficCamMarkers3d() {
+  for (const m of trafficCamMarkers3d) {
+    try {
+      m.remove();
+    } catch {
+      /* ignore */
+    }
+  }
+  trafficCamMarkers3d = [];
+}
+
+function bindTrafficCamClusterLeaflet(marker, cluster) {
+  marker.on('click', () => {
+    if (!map || !cluster) return;
+    const targetZoom = trafficCamClusterClickZoom(map.getZoom(), map.getMaxZoom?.() ?? 18);
+    map.flyTo([cluster.lat, cluster.lon], targetZoom, { duration: 0.65 });
+  });
+}
+
+function bindTrafficCamCluster3d(marker, cluster) {
+  const el = marker.getElement();
+  el?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    if (!map3d || !cluster) return;
+    const targetZoom = trafficCamClusterClickZoom(map3d.getZoom(), map3d.getMaxZoom());
+    map3d.flyTo({
+      center: [cluster.lon, cluster.lat],
+      zoom: targetZoom,
+      duration: 650,
+    });
+  });
+}
+
+function trafficCamDisplayPlanForCurrentView() {
+  const cameras = trafficCamData?.cameras;
+  if (!cameras?.length) return null;
+  const view = getTrafficCamMapViewState();
+  if (!view) return null;
+  return buildTrafficCamMapDisplayPlan(
+    cameras,
+    view.zoom,
+    view.south,
+    view.west,
+    view.north,
+    view.east,
+  );
+}
+
 function setTrafficCamStatus(msg) {
   setStatus('trafficCamStatus', msg);
 }
@@ -1952,7 +2068,7 @@ function bindTrafficCamMarkerPopup(marker, cam) {
 
 function refreshTrafficCamMarkers() {
   if (!map || !trafficCamLayer || !trafficCamData?.cameras?.length) return;
-  if (trafficCamDeferMarkerRefresh) return;
+  if (trafficCamDeferMarkerRefresh || view3d) return;
   let openCamId = /** @type {string|null} */ (null);
   for (const [id, marker] of trafficCamMarkersById) {
     if (typeof marker.isPopupOpen === 'function' && marker.isPopupOpen()) {
@@ -1962,16 +2078,31 @@ function refreshTrafficCamMarkers() {
   }
   trafficCamLayer.clearLayers();
   trafficCamMarkersById.clear();
-  const zoom = map.getZoom();
-  const bounds = zoom < TRAFFIC_CAM_VIEWPORT_ZOOM ? map.getBounds() : null;
-  const icon = trafficCamMarkerIcon();
-  for (const cam of trafficCamData.cameras) {
-    if (bounds && !bounds.contains([cam.lat, cam.lon])) continue;
-    const marker = L.marker([cam.lat, cam.lon], { icon, zIndexOffset: TRAFFIC_CAM_MARKER_Z });
-    bindTrafficCamMarkerPopup(marker, cam);
-    trafficCamLayer.addLayer(marker);
-    if (cam.id) trafficCamMarkersById.set(cam.id, marker);
-    marker.bringToFront();
+  const plan = trafficCamDisplayPlanForCurrentView();
+  if (!plan || plan.mode === 'none') return;
+  if (plan.mode === 'cluster') {
+    for (const cluster of plan.clusters) {
+      const marker = L.marker([cluster.lat, cluster.lon], {
+        icon: trafficCamClusterIcon(cluster.count),
+        zIndexOffset: TRAFFIC_CAM_MARKER_Z,
+      });
+      bindTrafficCamClusterLeaflet(marker, cluster);
+      trafficCamLayer.addLayer(marker);
+    }
+  } else {
+    const icon = trafficCamMarkerIcon();
+    for (const cam of plan.individuals) {
+      const marker = L.marker([cam.lat, cam.lon], { icon, zIndexOffset: TRAFFIC_CAM_MARKER_Z });
+      bindTrafficCamMarkerPopup(marker, cam);
+      marker.bindTooltip(htmlEscape(trafficCamShortLabel(cam)), {
+        direction: 'top',
+        offset: [0, -20],
+        className: 'traffic-cam-marker-tooltip',
+      });
+      trafficCamLayer.addLayer(marker);
+      if (cam.id) trafficCamMarkersById.set(cam.id, marker);
+      marker.bringToFront();
+    }
   }
   if (openCamId) {
     const restored = trafficCamMarkersById.get(openCamId);
@@ -1987,6 +2118,32 @@ function refreshTrafficCamMarkers() {
   }
 }
 
+function refreshTrafficCamMarkers3d() {
+  clearTrafficCamMarkers3d();
+  if (!map3dReady || !map3d || !trafficCamData?.cameras?.length || !trafficCamOn) return;
+  if (trafficCamDeferMarkerRefresh) return;
+  const plan = trafficCamDisplayPlanForCurrentView();
+  if (!plan || plan.mode === 'none') return;
+  if (plan.mode === 'cluster') {
+    for (const cluster of plan.clusters) {
+      const el = createTrafficCamClusterElement(cluster.count);
+      const marker = new maplibregl.Marker({ element: el, anchor: 'center' })
+        .setLngLat([cluster.lon, cluster.lat])
+        .addTo(map3d);
+      bindTrafficCamCluster3d(marker, cluster);
+      trafficCamMarkers3d.push(marker);
+    }
+  } else {
+    for (const cam of plan.individuals) {
+      const el = createTrafficCamIndividualElement(cam);
+      const marker = new maplibregl.Marker({ element: el, anchor: 'center' })
+        .setLngLat([cam.lon, cam.lat])
+        .addTo(map3d);
+      trafficCamMarkers3d.push(marker);
+    }
+  }
+}
+
 function syncTrafficCamNearestPanelVisible() {
   const panel = $('trafficCamNearestPanel');
   if (!panel) return;
@@ -1995,12 +2152,17 @@ function syncTrafficCamNearestPanelVisible() {
 
 function renderTrafficCamNearestList() {
   const list = $('trafficCamNearestList');
-  if (!list || !trafficCamData?.cameras?.length || !map) {
+  const view = getTrafficCamMapViewState();
+  if (!list || !trafficCamData?.cameras?.length || !view) {
     list?.replaceChildren();
     return;
   }
-  const center = map.getCenter();
-  const nearest = nearestTrafficCamsToPoint(trafficCamData.cameras, center.lat, center.lng, 5);
+  const nearest = nearestTrafficCamsToPoint(
+    trafficCamData.cameras,
+    view.centerLat,
+    view.centerLng,
+    5,
+  );
   list.replaceChildren();
   for (const entry of nearest) {
     const cam = entry.cam;
@@ -2008,7 +2170,7 @@ function renderTrafficCamNearestList() {
     btn.type = 'button';
     btn.className = 'traffic-cam-nearest-item';
     btn.dataset.camId = cam.id || '';
-    const dir = bearingLabel(center.lat, center.lng, cam.lat, cam.lon);
+    const dir = bearingLabel(view.centerLat, view.centerLng, cam.lat, cam.lon);
     const label = trafficCamShortLabel(cam);
     const dist = formatTrafficCamDistanceLabel(entry.distanceM);
     btn.textContent = `${label} · ${dist}（${dir}）`;
@@ -2019,20 +2181,32 @@ function renderTrafficCamNearestList() {
 
 function buildTrafficCamStatusMessage() {
   const total = trafficCamData?.count ?? trafficCamData?.cameras?.length ?? 0;
-  if (!map || !trafficCamData?.cameras?.length) {
+  if (!trafficCamData?.cameras?.length) {
     return `宜蘭即時路況 ${total} 支`;
   }
-  const b = map.getBounds();
-  const inView = countTrafficCamsInBounds(
+  const view = getTrafficCamMapViewState();
+  if (!view) {
+    return `宜蘭即時路況 ${total} 支`;
+  }
+  const plan = buildTrafficCamMapDisplayPlan(
     trafficCamData.cameras,
-    b.getSouth(),
-    b.getWest(),
-    b.getNorth(),
-    b.getEast(),
+    view.zoom,
+    view.south,
+    view.west,
+    view.north,
+    view.east,
   );
-  const center = map.getCenter();
-  const nearest = nearestTrafficCamsToPoint(trafficCamData.cameras, center.lat, center.lng, 1)[0];
-  return formatTrafficCamViewportStatus(total, inView, nearest);
+  const nearest = nearestTrafficCamsToPoint(
+    trafficCamData.cameras,
+    view.centerLat,
+    view.centerLng,
+    1,
+  )[0];
+  return formatTrafficCamMapMarkerStatus(total, plan.inViewCount, nearest, {
+    clustered: plan.mode === 'cluster',
+    visibleClusterCount: plan.visibleClusterCount,
+    in3d: Boolean(view3d && map3dReady),
+  });
 }
 
 function updateTrafficCamViewportUi() {
@@ -2042,21 +2216,32 @@ function updateTrafficCamViewportUi() {
 }
 
 function flyToTrafficCam(cam) {
-  if (!map || !cam) return;
+  if (!cam) return;
   selectTrafficCam(cam);
-  const zoom = Math.max(map.getZoom(), TRAFFIC_CAM_FLY_ZOOM_MIN);
-  trafficCamDeferMarkerRefresh = true;
-  trafficCamFlyPopupOpened = false;
-
   const finishFlyToCam = () => {
     if (trafficCamFlyPopupOpened) return;
     trafficCamFlyPopupOpened = true;
     trafficCamDeferMarkerRefresh = false;
-    refreshTrafficCamMarkers();
+    if (view3d) refreshTrafficCamMarkers3d();
+    else refreshTrafficCamMarkers();
     updateTrafficCamViewportUi();
-    if (cam.id) openTrafficCamMarkerPopup(cam.id);
+    if (!view3d && cam.id) openTrafficCamMarkerPopup(cam.id);
   };
 
+  trafficCamDeferMarkerRefresh = true;
+  trafficCamFlyPopupOpened = false;
+
+  if (view3d && map3d) {
+    const zoom = Math.max(map3d.getZoom(), TRAFFIC_CAM_FLY_ZOOM_MIN);
+    map3d.once('moveend', finishFlyToCam);
+    map3d.flyTo({ center: [cam.lon, cam.lat], zoom, duration: 750 });
+    setTimeout(() => {
+      if (!trafficCamFlyPopupOpened) finishFlyToCam();
+    }, 950);
+    return;
+  }
+  if (!map) return;
+  const zoom = Math.max(map.getZoom(), TRAFFIC_CAM_FLY_ZOOM_MIN);
   map.once('moveend', finishFlyToCam);
   map.flyTo([cam.lat, cam.lon], zoom, { duration: 0.75 });
   setTimeout(() => {
@@ -2067,7 +2252,8 @@ function flyToTrafficCam(cam) {
 function onTrafficCamMapViewChange() {
   if (!trafficCamOn) return;
   if (!trafficCamDeferMarkerRefresh) {
-    refreshTrafficCamMarkers();
+    if (view3d) refreshTrafficCamMarkers3d();
+    else refreshTrafficCamMarkers();
   }
   updateTrafficCamViewportUi();
 }
@@ -2086,28 +2272,71 @@ function unbindTrafficCamMapEvents() {
   trafficCamMapSyncBound = false;
 }
 
+function bindTrafficCamMap3dEvents() {
+  if (!map3d || trafficCamMap3dSyncBound) return;
+  map3d.on('moveend', onTrafficCamMapViewChange);
+  map3d.on('zoomend', onTrafficCamMapViewChange);
+  trafficCamMap3dSyncBound = true;
+}
+
+function unbindTrafficCamMap3dEvents() {
+  if (!map3d || !trafficCamMap3dSyncBound) return;
+  map3d.off('moveend', onTrafficCamMapViewChange);
+  map3d.off('zoomend', onTrafficCamMapViewChange);
+  trafficCamMap3dSyncBound = false;
+}
+
+function syncTrafficCamMarkersForViewMode() {
+  if (!trafficCamOn) return;
+  if (view3d) {
+    if (map && trafficCamLayer && map.hasLayer(trafficCamLayer)) {
+      map.removeLayer(trafficCamLayer);
+    }
+    trafficCamLayer?.clearLayers();
+    trafficCamMarkersById.clear();
+    unbindTrafficCamMapEvents();
+    bindTrafficCamMap3dEvents();
+    try {
+      refreshTrafficCamMarkers3d();
+    } catch (err) {
+      console.error('refreshTrafficCamMarkers3d', err);
+    }
+  } else {
+    clearTrafficCamMarkers3d();
+    unbindTrafficCamMap3dEvents();
+    if (map) {
+      if (!trafficCamLayer) trafficCamLayer = L.layerGroup();
+      if (!map.hasLayer(trafficCamLayer)) trafficCamLayer.addTo(map);
+      bindTrafficCamMapEvents();
+      try {
+        refreshTrafficCamMarkers();
+      } catch (err) {
+        console.error('refreshTrafficCamMarkers', err);
+      }
+    }
+  }
+  updateTrafficCamViewportUi();
+}
+
 function setTrafficCamLayerVisible(visible) {
-  if (!map) return;
-  if (!trafficCamLayer) trafficCamLayer = L.layerGroup();
   if (visible) {
-    if (map.hasLayer(trafficCamLayer)) map.removeLayer(trafficCamLayer);
-    trafficCamLayer.addTo(map);
-    bindTrafficCamMapEvents();
     syncTrafficCamNearestPanelVisible();
     try {
-      refreshTrafficCamMarkers();
+      syncTrafficCamMarkersForViewMode();
     } catch (err) {
-      console.error('refreshTrafficCamMarkers', err);
+      console.error('syncTrafficCamMarkersForViewMode', err);
     }
     updateTrafficCamViewportUi();
   } else {
     hideTrafficCamLivePanel();
     stopTrafficCamStream();
-    map.closePopup();
-    if (map.hasLayer(trafficCamLayer)) map.removeLayer(trafficCamLayer);
-    trafficCamLayer.clearLayers();
+    map?.closePopup();
+    if (map && trafficCamLayer && map.hasLayer(trafficCamLayer)) map.removeLayer(trafficCamLayer);
+    trafficCamLayer?.clearLayers();
     trafficCamMarkersById.clear();
     unbindTrafficCamMapEvents();
+    clearTrafficCamMarkers3d();
+    unbindTrafficCamMap3dEvents();
     syncTrafficCamNearestPanelVisible();
   }
 }
@@ -2221,13 +2450,12 @@ async function loadTrafficCamDataIfNeeded() {
   return trafficCamLoadPromise;
 }
 
-async function finalizeTrafficCamsAfterLoad({ switchedFrom3d = false } = {}) {
+async function finalizeTrafficCamsAfterLoad() {
   try {
     setTrafficCamLayerVisible(true);
-    let status = buildTrafficCamStatusMessage();
-    if (switchedFrom3d) status = `已切換至 2D 地圖以顯示鏡頭。${status}`;
-    setTrafficCamStatus(status);
-    scheduleTrafficCamLeafletLayoutRefresh();
+    setTrafficCamStatus(buildTrafficCamStatusMessage());
+    if (!view3d) scheduleTrafficCamLeafletLayoutRefresh();
+    else if (trafficCamOn) syncTrafficCamMarkersForViewMode();
     scrollTrafficCamUiIntoView();
   } catch (err) {
     const detail = err instanceof Error ? err.message : '未知錯誤';
@@ -2236,11 +2464,8 @@ async function finalizeTrafficCamsAfterLoad({ switchedFrom3d = false } = {}) {
 }
 
 async function enableTrafficCams() {
-  const switchedFrom3d = view3d;
-  if (view3d) toggle3dView();
   const loadingMsg = trafficCamData ? '更新路況鏡頭…' : '載入宜蘭路況鏡頭清單…';
   showTrafficCamOptimisticUi(loadingMsg);
-  if (switchedFrom3d) scheduleTrafficCamLeafletLayoutRefresh();
 
   const ok = await loadTrafficCamDataIfNeeded();
   if (!ok) {
@@ -2248,33 +2473,7 @@ async function enableTrafficCams() {
     return;
   }
   if (!trafficCamOn) return;
-  await finalizeTrafficCamsAfterLoad({ switchedFrom3d });
-}
-
-async function bringTrafficCamsTo2dView() {
-  const restoring = trafficCamOn;
-  const switchedFrom3d = view3d;
-  if (view3d) toggle3dView();
-
-  if (restoring) {
-    const loadingMsg = trafficCamData
-      ? '回到 2D 以顯示路況鏡頭…'
-      : '載入宜蘭路況鏡頭清單…';
-    showTrafficCamOptimisticUi(loadingMsg);
-  } else {
-    await enableTrafficCams();
-    return;
-  }
-
-  scheduleTrafficCamLeafletLayoutRefresh();
-
-  const ok = await loadTrafficCamDataIfNeeded();
-  if (!ok) {
-    if (trafficCamOn) applyTrafficCamEnableFailure('');
-    return;
-  }
-  if (!trafficCamOn) return;
-  await finalizeTrafficCamsAfterLoad({ switchedFrom3d });
+  await finalizeTrafficCamsAfterLoad();
 }
 
 function disableTrafficCams() {
@@ -2287,10 +2486,6 @@ function disableTrafficCams() {
 }
 
 function toggleTrafficCams() {
-  if (view3d) {
-    void bringTrafficCamsTo2dView();
-    return;
-  }
   if (trafficCamOn) {
     disableTrafficCams();
     return;
@@ -2725,6 +2920,11 @@ function initMap3d() {
     renderMonsterMarkers3d();
     updateCatchRing3d();
     ensureRouteLayer3d();
+    if (trafficCamOn) {
+      bindTrafficCamMap3dEvents();
+      refreshTrafficCamMarkers3d();
+      updateTrafficCamViewportUi();
+    }
     if (view3d) {
       map3d.resize();
       followMap3d(false);
@@ -3350,9 +3550,7 @@ function toggle3dView() {
     setTimeout(() => map?.invalidateSize(), 120);
     if (trafficCamOn) scheduleTrafficCamLeafletLayoutRefresh();
   }
-  if (view3d && trafficCamOn) {
-    setTrafficCamStatus('3D 模式不顯示路況鏡頭；再按「📹 即時路況」可回到 2D。');
-  }
+  if (trafficCamOn) syncTrafficCamMarkersForViewMode();
   if (routeActive) ensureRouteLayer3d();
   syncFullscreenButtonLabel();
 }
@@ -4186,9 +4384,15 @@ function bindUi() {
   $('btnStreetView')?.addEventListener('click', toggleStreetView);
   $('btnTrafficCams')?.addEventListener('click', toggleTrafficCams);
   $('btnTrafficCamJumpNearest')?.addEventListener('click', () => {
-    if (!trafficCamOn || !trafficCamData?.cameras?.length || !map) return;
-    const center = map.getCenter();
-    const nearest = nearestTrafficCamsToPoint(trafficCamData.cameras, center.lat, center.lng, 1)[0];
+    if (!trafficCamOn || !trafficCamData?.cameras?.length) return;
+    const view = getTrafficCamMapViewState();
+    if (!view) return;
+    const nearest = nearestTrafficCamsToPoint(
+      trafficCamData.cameras,
+      view.centerLat,
+      view.centerLng,
+      1,
+    )[0];
     if (nearest?.cam) flyToTrafficCam(nearest.cam);
   });
   $('btnTrafficCamLiveClose')?.addEventListener('click', () => {
