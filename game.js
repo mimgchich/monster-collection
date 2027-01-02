@@ -186,6 +186,86 @@ export function haversineMeters(lat1, lon1, lat2, lon2) {
 }
 
 /**
+ * @typedef {{ id: string, road?: string, mile?: string, desc?: string, lat: number, lon: number }} TrafficCamLike
+ */
+
+/**
+ * @param {TrafficCamLike[]} cameras
+ * @param {number} south
+ * @param {number} west
+ * @param {number} north
+ * @param {number} east
+ * @returns {number}
+ */
+export function countTrafficCamsInBounds(cameras, south, west, north, east) {
+  if (!cameras?.length) return 0;
+  let n = 0;
+  for (const cam of cameras) {
+    if (cam.lat >= south && cam.lat <= north && cam.lon >= west && cam.lon <= east) n += 1;
+  }
+  return n;
+}
+
+/**
+ * @param {TrafficCamLike} cam
+ * @returns {string}
+ */
+export function trafficCamShortLabel(cam) {
+  const road = cam.road || '';
+  const mile = cam.mile || '';
+  return `${road}${mile ? ` ${mile}` : ''}`.trim() || cam.id || '路況鏡頭';
+}
+
+/**
+ * @param {number} distanceM
+ * @returns {string}
+ */
+export function formatTrafficCamDistanceLabel(distanceM) {
+  const d = Math.max(0, Number(distanceM) || 0);
+  if (d < 1000) return `約 ${Math.round(d)} 公尺`;
+  const km = d / 1000;
+  return km >= 10 ? `約 ${Math.round(km)} 公里` : `約 ${km.toFixed(1)} 公里`;
+}
+
+/**
+ * @param {TrafficCamLike[]} cameras
+ * @param {number} centerLat
+ * @param {number} centerLon
+ * @param {number} [limit=5]
+ * @returns {{ cam: TrafficCamLike, distanceM: number }[]}
+ */
+export function nearestTrafficCamsToPoint(cameras, centerLat, centerLon, limit = 5) {
+  if (!cameras?.length) return [];
+  const lim = Math.max(1, Math.min(50, limit | 0));
+  const withDist = cameras.map((cam) => ({
+    cam,
+    distanceM: haversineMeters(centerLat, centerLon, cam.lat, cam.lon),
+  }));
+  withDist.sort((a, b) => a.distanceM - b.distanceM);
+  return withDist.slice(0, lim);
+}
+
+/**
+ * @param {number} totalCount
+ * @param {number} inViewportCount
+ * @param {{ cam: TrafficCamLike, distanceM: number }|null|undefined} nearest
+ * @returns {string}
+ */
+export function formatTrafficCamViewportStatus(totalCount, inViewportCount, nearest) {
+  let msg = `宜蘭即時路況 ${totalCount} 支・目前畫面內 ${inViewportCount} 支`;
+  if (nearest?.cam) {
+    const label = trafficCamShortLabel(nearest.cam);
+    const dist = formatTrafficCamDistanceLabel(nearest.distanceM);
+    if (inViewportCount === 0) {
+      msg += `，最近 ${label} ${dist}，點下方跳過去`;
+    } else {
+      msg += `，最近 ${label} ${dist}`;
+    }
+  }
+  return msg;
+}
+
+/**
  * @param {number} lat1
  * @param {number} lon1
  * @param {number} lat2

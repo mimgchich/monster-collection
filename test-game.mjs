@@ -95,6 +95,9 @@ import {
   TRAIL_PHOTO_ROUTE_TOLERANCE_M,
   TRAIL_PHOTO_STRONG_LATERAL_M,
   TRAIL_PHOTO_MAX_LATERAL_M,
+  nearestTrafficCamsToPoint,
+  trafficCamShortLabel,
+  formatTrafficCamViewportStatus,
   TRAIL_PHOTO_ALONG_BEHIND_M,
   TRAIL_PHOTO_ALONG_AHEAD_M,
   TRAIL_PHOTO_MAX_HEADING_DIFF_DEG,
@@ -1009,8 +1012,8 @@ assert(
   'Asakusa 結構化 Nominatim 參數',
 );
 
-assert(appJsSource.includes('退出全螢幕修復版（1/2）'), 'app.js 含新版本標記');
-assert(appJsSource.includes("ASSET_V = '20270102-14'"), 'app.js ASSET_V 20270102-14');
+assert(appJsSource.includes('路況標記版（1/2）'), 'app.js 含新版本標記');
+assert(appJsSource.includes("ASSET_V = '20270102-15'"), 'app.js ASSET_V 20270102-15');
 assert(appJsSource.includes('pickTrailPhotoForRouteDistance'), 'app.js 步道沿路選圖');
 assert(appJsSource.includes('已暫停，照片停在目前位置'), 'app.js 暫停照片文案');
 assert(appJsSource.includes('matchedVariant'), 'app.js geocode 回傳 matchedVariant');
@@ -1036,8 +1039,8 @@ assert(
   appJsSource.includes('TRAIL_SPEED_STORAGE_KEY') || appJsSource.includes(TRAIL_SPEED_STORAGE_KEY),
   'app.js trail speed key',
 );
-assert(indexHtml.includes('退出全螢幕修復版（1/2）'), 'index.html 含版本標記');
-assert(indexHtml.includes('20270102-14'), 'index.html 靜態資源 v=20270102-14');
+assert(indexHtml.includes('路況標記版（1/2）'), 'index.html 含版本標記');
+assert(indexHtml.includes('20270102-15'), 'index.html 靜態資源 v=20270102-15');
 assert(indexHtml.includes('id="btnTrafficCams"'), 'index 含即時路況按鈕');
 assert(indexHtml.includes('id="trafficCamStatus"'), 'index 含路況狀態列');
 assert(indexHtml.includes('id="btnStreetTestTaipei101"'), 'index 台北101探測按鈕');
@@ -1231,6 +1234,47 @@ assert(
 assert(
   styleCss.includes('btn-traffic-cam-toggle') && styleCss.includes('traffic-cam-popup'),
   'style 路況按鈕與 popup',
+);
+
+const LUODONG_LAT = 24.6775;
+const LUODONG_LON = 121.768;
+const luodongNearest = nearestTrafficCamsToPoint(camerasYilan.cameras, LUODONG_LAT, LUODONG_LON, 5);
+assert(luodongNearest.length >= 1, '羅東附近至少有 1 支鏡頭');
+const luodongFirst = luodongNearest[0];
+assert(
+  trafficCamShortLabel(luodongFirst.cam).includes('台9線') &&
+    luodongFirst.cam.mile === '089K+900',
+  '羅東最近為台9線 089K+900',
+);
+assert(
+  luodongFirst.distanceM >= 400 && luodongFirst.distanceM <= 550,
+  `羅東最近鏡頭距離約 450m（實測 ${Math.round(luodongFirst.distanceM)}）`,
+);
+const luodongStatusZero = formatTrafficCamViewportStatus(212, 0, luodongFirst);
+assert(
+  luodongStatusZero.includes('目前畫面內 0 支') && luodongStatusZero.includes('點下方跳過去'),
+  '畫面內 0 支時狀態文案含提示',
+);
+assert(
+  /iconSize:\s*\[36,\s*36\]/.test(appJsSource) || appJsSource.includes('iconSize: [36, 36]'),
+  '路況標記 iconSize >= 36',
+);
+assert(appJsSource.includes('zIndexOffset') && appJsSource.includes('TRAFFIC_CAM_MARKER_Z'), '路況 zIndexOffset');
+assert(
+  appJsSource.includes('countTrafficCamsInBounds') && appJsSource.includes('buildTrafficCamStatusMessage'),
+  'app.js 畫面內鏡頭數狀態邏輯',
+);
+assert(
+  indexHtml.includes('id="trafficCamNearestPanel"') &&
+    indexHtml.includes('id="btnTrafficCamJumpNearest"') &&
+    indexHtml.includes('id="trafficCamNearestList"'),
+  'index 最近鏡頭面板與按鈕',
+);
+assert(
+  styleCss.includes('traffic-cam-nearest-panel') &&
+    styleCss.includes('min-height: 44px') &&
+    styleCss.includes('traffic-cam-jump-nearest'),
+  'style 最近鏡頭面板與 44px 點擊高度',
 );
 
 if (failed) {
