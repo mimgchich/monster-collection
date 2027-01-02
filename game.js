@@ -1196,6 +1196,10 @@ export function mergeMapillaryImageLists(...lists) {
 
 /** 步道對位：路線兩側最大允許橫向距離（公尺） */
 export const TRAIL_PHOTO_MAX_LATERAL_M = 80;
+/** 沿路選圖：容許略落後於 routeDoneM 的公尺數 */
+export const TRAIL_PHOTO_ROUTE_TOLERANCE_M = 10;
+/** 橫向強偏好：路線 30 公尺內優先於 30–80 公尺 */
+export const TRAIL_PHOTO_STRONG_LATERAL_M = 30;
 /** 步道對位：允許落在目前進度後方距離（公尺） */
 export const TRAIL_PHOTO_ALONG_BEHIND_M = 30;
 /** 步道對位：允許落在目前進度前方距離（公尺） */
@@ -1433,6 +1437,123 @@ export function selectTrailRoutePhotos(images, routeCoords, routeCumDist, routeD
 }
 
 /**
+ * @param {TrailRoutePhotoEntry} a
+ * @param {TrailRoutePhotoEntry} b
+ */
+function compareTrailPickCandidates(a, b) {
+  const aAhead = a.alongOffsetM >= 0 ? 0 : 1;
+  const bAhead = b.alongOffsetM >= 0 ? 0 : 1;
+  if (aAhead !== bAhead) return aAhead - bAhead;
+  const aAbs = Math.abs(a.alongOffsetM);
+  const bAbs = Math.abs(b.alongOffsetM);
+  if (aAbs !== bAbs) return aAbs - bAbs;
+  if (a.distanceM !== b.distanceM) return a.distanceM - b.distanceM;
+  return (a.headingDiffDeg ?? 180) - (b.headingDiffDeg ?? 180);
+}
+
+/**
+ * @param {TrailRoutePhotoEntry[]} candidates
+ * @param {number} [strongLateralM]
+ */
+function trailPickLateralPool(candidates, strongLateralM = TRAIL_PHOTO_STRONG_LATERAL_M) {
+  const strong = (candidates ?? []).filter((e) => e.distanceM <= strongLateralM);
+  if (strong.length) return strong;
+  return (candidates ?? []).filter((e) => e.distanceM <= TRAIL_PHOTO_MAX_LATERAL_M);
+}
+
+/**
+ * 依路線進度選一張步道街景（單向前進、不前後輪播）
+ * @param {TrailRoutePhotoEntry[]} qualified
+ * @param {number} routeDoneM
+ * @param {{
+ *   lastShownAlongM?: number|null,
+ *   lastShownImageId?: string,
+ *   allowBackward?: boolean,
+ *   routeToleranceM?: number,
+ *   strongLateralM?: number,
+ * }} [options]
+ * @returns {TrailRoutePhotoEntry|null}
+ */
+export function pickTrailPhotoForRouteDistance(qualified, routeDoneM, options = {}) {
+  const routeToleranceM = options.routeToleranceM ?? TRAIL_PHOTO_ROUTE_TOLERANCE_M;
+  const strongLateralM = options.strongLateralM ?? TRAIL_PHOTO_STRONG_LATERAL_M;
+  const allowBackward = options.allowBackward === true;
+  const lastShownAlongM = options.lastShownAlongM;
+  const lastShownImageId = options.lastShownImageId ?? '';
+  const done = Math.max(0, Number(routeDoneM) || 0);
+  const list = qualified ?? [];
+
+  const findById = (id) => (id ? list.find((e) => e.image?.id === id) ?? null : null);
+
+  let alongFiltered = list.filter((e) => e.alongOffsetM >= -routeToleranceM);
+  if (!allowBackward && lastShownAlongM != null && Number.isFinite(lastShownAlongM)) {
+    alongFiltered = alongFiltered.filter(
+      (e) => e.routeDistanceM >= lastShownAlongM - routeToleranceM,
+    );
+  }
+
+  const pool = trailPickLateralPool(alongFiltered, strongLateralM);
+  if (!pool.length) {
+    const keep = findById(lastShownImageId);
+    if (keep) return keep;
+    return null;
+  }
+
+  const sorted = [...pool].sort(compareTrailPickCandidates);
+
+  if (lastShownImageId) {
+    const current = findById(lastShownImageId);
+    if (current && current.alongOffsetM >= -routeToleranceM) {
+      const stillOk = done < current.routeDistanceM + routeToleranceM;
+      if (stillOk) return current;
+
+      const monotonicMin = allowBackward
+        ? -Infinity
+        : Math.max(
+            current.routeDistanceM,
+            lastShownAlongM != null && Number.isFinite(lastShownAlongM)
+              ? lastShownAlongM
+              : current.routeDistanceM,
+          );
+
+      const forward = sorted.filter(
+        (e) =>
+          e.image?.id !== lastShownImageId &&
+          e.routeDistanceM >= monotonicMin - routeToleranceM,
+      );
+      if (forward.length) return forward[0];
+      return current;
+    }
+  }
+
+  return sorted[0] ?? null;
+}
+
+/**
+ * 定時停留後僅沿路与距離向前一張（不循環）
+ * @param {TrailRoutePhotoEntry[]} qualified
+ * @param {TrailRoutePhotoEntry|null} currentEntry
+ * @param {{ routeToleranceM?: number, strongLateralM?: number }} [options]
+ */
+export function nextTrailPhotoAlongForward(qualified, currentEntry, options = {}) {
+  if (!currentEntry || !qualified?.length) return null;
+  const routeToleranceM = options.routeToleranceM ?? TRAIL_PHOTO_ROUTE_TOLERANCE_M;
+  const strongLateralM = options.strongLateralM ?? TRAIL_PHOTO_STRONG_LATERAL_M;
+  const curM = currentEntry.routeDistanceM;
+
+  let candidates = qualified.filter(
+    (e) => e.routeDistanceM > curM + 0.5 && e.alongOffsetM >= -routeToleranceM,
+  );
+  candidates = trailPickLateralPool(candidates, strongLateralM);
+  if (!candidates.length) return null;
+  candidates.sort((a, b) => {
+    if (a.routeDistanceM !== b.routeDistanceM) return a.routeDistanceM - b.routeDistanceM;
+    return compareTrailPickCandidates(a, b);
+  });
+  return candidates[0];
+}
+
+/**
  * @param {MapillaryImageLike[]} images
  * @param {number} lat
  * @param {number} lon
@@ -1469,14 +1590,15 @@ export function trailProfileFallbackOrder() {
 }
 
 /**
- * 步道街景輪播下一張索引（循環）
+ * 步道街景列表下一索引（僅向前、到底停止，不循環）
  * @param {number} current 目前索引
  * @param {number} count 照片總數
  */
 export function trailStreetRotationIndex(current, count) {
   if (!Number.isFinite(count) || count <= 0) return 0;
   const c = Number.isFinite(current) ? Math.floor(current) : 0;
-  return (c + 1) % count;
+  if (c + 1 >= count) return c;
+  return c + 1;
 }
 
 /**

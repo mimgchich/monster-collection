@@ -89,7 +89,11 @@ import {
   mergeMapillaryImageLists,
   sortTrailImagesByPosition,
   selectTrailRoutePhotos,
+  pickTrailPhotoForRouteDistance,
+  nextTrailPhotoAlongForward,
   projectTrailImageOntoRoute,
+  TRAIL_PHOTO_ROUTE_TOLERANCE_M,
+  TRAIL_PHOTO_STRONG_LATERAL_M,
   TRAIL_PHOTO_MAX_LATERAL_M,
   TRAIL_PHOTO_ALONG_BEHIND_M,
   TRAIL_PHOTO_ALONG_AHEAD_M,
@@ -671,8 +675,8 @@ assert(appJsSource.includes('pitch: 60'), 'app.js 含 pitch: 60');
 assert(trailPhotoDwellMs === 8000, 'trailPhotoDwellMs 8000');
 assert(trailCrossfadeMs === 1500, 'trailCrossfadeMs 1500');
 assert(trailProfileFallbackOrder().join(',') === 'foot,driving', 'trailProfileFallbackOrder');
-assert(trailStreetRotationIndex(0, 5) === 1, 'trail 輪播 index 0→1');
-assert(trailStreetRotationIndex(4, 5) === 0, 'trail 輪播 wrap');
+assert(trailStreetRotationIndex(0, 5) === 1, 'trail 索引 0→1');
+assert(trailStreetRotationIndex(4, 5) === 4, 'trail 索引到底不 wrap');
 assert(
   shouldRefetchTrailStreet(25.0, 121.5, 25.0, 121.5, 150) === false,
   'trail refetch 同點',
@@ -869,6 +873,63 @@ assert(noneQual.nearest?.image.id === 'lat90' && noneQual.nearest.lateralM > 80,
 const proj = projectTrailImageOntoRoute(onRouteAligned, trailRouteEast, trailCumEast);
 assert(proj && proj.lateralM < 2, '投影橫向近零');
 
+const routeAlongLine = [
+  { lat: 25.0, lng: 121.0 },
+  { lat: 25.0, lng: 121.01 },
+];
+const cumAlong = routeCumulativeDistances(routeAlongLine);
+function mkAlongPhoto(id, alongM, lateralM) {
+  const pos = positionAtRouteDistance(routeAlongLine, cumAlong, alongM);
+  return {
+    id,
+    geometry: { coordinates: [pos.lng, pos.lat + lateralM / 110_540] },
+    compass_angle: 90,
+    thumb_1024_url: `https://example.com/${id}.jpg`,
+  };
+}
+const alongPhotos = [
+  mkAlongPhoto('along-0', 0, 10),
+  mkAlongPhoto('along-50', 50, 10),
+  mkAlongPhoto('along-100-wide', 100, 40),
+  mkAlongPhoto('along-100-near', 100, 20),
+  mkAlongPhoto('along-150', 150, 10),
+];
+const selAlong = selectTrailRoutePhotos(alongPhotos, routeAlongLine, cumAlong, 139);
+const at139 = pickTrailPhotoForRouteDistance(selAlong.qualified, 139);
+assert(at139?.image?.id === 'along-150', 'routeDoneM=139 選前方最近而非起點');
+
+let lastAlongM = null;
+let lastId = '';
+const monotonicIds = [];
+for (const done of [0, 50, 100, 139]) {
+  const sel = selectTrailRoutePhotos(alongPhotos, routeAlongLine, cumAlong, done);
+  const p = pickTrailPhotoForRouteDistance(sel.qualified, done, {
+    lastShownAlongM: lastAlongM,
+    lastShownImageId: lastId,
+  });
+  assert(p, `沿路選圖 done=${done}`);
+  if (lastAlongM != null) {
+    assert(p.routeDistanceM >= lastAlongM - TRAIL_PHOTO_ROUTE_TOLERANCE_M, '沿路距離單調');
+  }
+  monotonicIds.push(p.image.id);
+  lastAlongM = p.routeDistanceM;
+  lastId = p.image.id;
+}
+assert(
+  monotonicIds.join(',') === 'along-0,along-50,along-100-near,along-150',
+  '沿路遞增序列',
+);
+
+const sel100 = selectTrailRoutePhotos(alongPhotos, routeAlongLine, cumAlong, 100);
+const at100 = pickTrailPhotoForRouteDistance(sel100.qualified, 100);
+assert(at100?.image?.id === 'along-100-near', '30m 內橫向優先，排除 40m');
+
+const dwellSel = selectTrailRoutePhotos(alongPhotos, routeAlongLine, cumAlong, 50);
+const cur50 = dwellSel.qualified.find((e) => e.image.id === 'along-50');
+const dwellNext = nextTrailPhotoAlongForward(dwellSel.qualified, cur50);
+assert(dwellNext?.image?.id === 'along-100-near', '停留計時僅向前沿路');
+assert(TRAIL_PHOTO_STRONG_LATERAL_M === 30, '強橫向 30m');
+
 const luodongMocks = [
   {
     display_name: '羅東車站前行廣場, 台北市中正區, 臺灣',
@@ -924,8 +985,10 @@ assert(nominatimSearchVariants('羅東火車站').length <= 3, '地標不產生�
 assert(nominatimSearchVariants('Tokyo').length === 1, '國外單一 variant');
 assert(!nominatimSearchVariants('Tokyo')[0].q?.includes('台灣'), '國外 variant 不補台灣');
 
-assert(appJsSource.includes('地址搜尋版（1/2）'), 'app.js 含新版本標記');
-assert(appJsSource.includes("ASSET_V = '20270102-10'"), 'app.js ASSET_V 20270102-10');
+assert(appJsSource.includes('步道照片跟隨版（1/2）'), 'app.js 含新版本標記');
+assert(appJsSource.includes("ASSET_V = '20270102-11'"), 'app.js ASSET_V 20270102-11');
+assert(appJsSource.includes('pickTrailPhotoForRouteDistance'), 'app.js 步道沿路選圖');
+assert(appJsSource.includes('已暫停，照片停在目前位置'), 'app.js 暫停照片文案');
 assert(appJsSource.includes('matchedVariant'), 'app.js geocode 回傳 matchedVariant');
 assert(
   appJsSource.includes('NOMINATIM_SEARCH_INTERVAL_MS') || appJsSource.includes('1100'),
@@ -949,8 +1012,8 @@ assert(
   appJsSource.includes('TRAIL_SPEED_STORAGE_KEY') || appJsSource.includes(TRAIL_SPEED_STORAGE_KEY),
   'app.js trail speed key',
 );
-assert(indexHtml.includes('地址搜尋版（1/2）'), 'index.html 含版本標記');
-assert(indexHtml.includes('20270102-10'), 'index.html 靜態資源 v=20270102-10');
+assert(indexHtml.includes('步道照片跟隨版（1/2）'), 'index.html 含版本標記');
+assert(indexHtml.includes('20270102-11'), 'index.html 靜態資源 v=20270102-11');
 assert(indexHtml.includes('id="btnStreetTestTaipei101"'), 'index 台北101探測按鈕');
 assert(indexHtml.includes('id="streetProbeResult"'), 'index 探測結果區');
 assert(indexHtml.includes('id="trailStreetDebug"'), 'index 步道診斷列');
