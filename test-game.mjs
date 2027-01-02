@@ -1009,8 +1009,8 @@ assert(
   'Asakusa 結構化 Nominatim 參數',
 );
 
-assert(appJsSource.includes('日本地址版（1/2）'), 'app.js 含新版本標記');
-assert(appJsSource.includes("ASSET_V = '20270102-12'"), 'app.js ASSET_V 20270102-12');
+assert(appJsSource.includes('即時路況版（1/2）'), 'app.js 含新版本標記');
+assert(appJsSource.includes("ASSET_V = '20270102-13'"), 'app.js ASSET_V 20270102-13');
 assert(appJsSource.includes('pickTrailPhotoForRouteDistance'), 'app.js 步道沿路選圖');
 assert(appJsSource.includes('已暫停，照片停在目前位置'), 'app.js 暫停照片文案');
 assert(appJsSource.includes('matchedVariant'), 'app.js geocode 回傳 matchedVariant');
@@ -1036,8 +1036,10 @@ assert(
   appJsSource.includes('TRAIL_SPEED_STORAGE_KEY') || appJsSource.includes(TRAIL_SPEED_STORAGE_KEY),
   'app.js trail speed key',
 );
-assert(indexHtml.includes('日本地址版（1/2）'), 'index.html 含版本標記');
-assert(indexHtml.includes('20270102-12'), 'index.html 靜態資源 v=20270102-12');
+assert(indexHtml.includes('即時路況版（1/2）'), 'index.html 含版本標記');
+assert(indexHtml.includes('20270102-13'), 'index.html 靜態資源 v=20270102-13');
+assert(indexHtml.includes('id="btnTrafficCams"'), 'index 含即時路況按鈕');
+assert(indexHtml.includes('id="trafficCamStatus"'), 'index 含路況狀態列');
 assert(indexHtml.includes('id="btnStreetTestTaipei101"'), 'index 台北101探測按鈕');
 assert(indexHtml.includes('id="streetProbeResult"'), 'index 探測結果區');
 assert(indexHtml.includes('id="trailStreetDebug"'), 'index 步道診斷列');
@@ -1168,6 +1170,38 @@ assert(
 assert(
   /watchPosition\([\s\S]*?checkMaybeRespawnByDistance\(\)/.test(appJsSource),
   'GPS watchPosition 成功回呼呼叫 checkMaybeRespawnByDistance',
+);
+
+const camerasJsonPath = new URL('./cameras-yilan.json', import.meta.url);
+const camerasYilan = JSON.parse(readFileSync(camerasJsonPath, 'utf8'));
+assert(camerasYilan.count === 212, 'cameras-yilan.json count=212');
+assert(Array.isArray(camerasYilan.cameras) && camerasYilan.cameras.length === 212, 'cameras 陣列 212 支');
+const YILAN_CAM_LAT_MIN = 24.35;
+const YILAN_CAM_LAT_MAX = 24.92;
+const YILAN_CAM_LON_MIN = 121.47;
+const YILAN_CAM_LON_MAX = 121.89;
+for (const cam of camerasYilan.cameras) {
+  assert(
+    cam.lat >= YILAN_CAM_LAT_MIN &&
+      cam.lat <= YILAN_CAM_LAT_MAX &&
+      cam.lon >= YILAN_CAM_LON_MIN &&
+      cam.lon <= YILAN_CAM_LON_MAX,
+    `鏡頭 ${cam.id} 座標在宜蘭篩選範圍內`,
+  );
+  assert(/^https:\/\/[^/]+\.thb\.gov\.tw/.test(cam.stream), `鏡頭 ${cam.id} stream 為 thb.gov.tw https`);
+  assert(/^https:\/\/[^/]+\.thb\.gov\.tw/.test(cam.snapshot), `鏡頭 ${cam.id} snapshot 為 thb.gov.tw https`);
+}
+assert(appJsSource.includes('toggleTrafficCams'), 'app.js 含路況 toggle');
+assert(appJsSource.includes('cameras-yilan.json'), 'app.js fetch 宜蘭鏡頭 JSON');
+assert(appJsSource.includes('loadTrafficCamDataIfNeeded'), 'app.js 鏡頭清單快取載入');
+assert(appJsSource.includes('popupclose'), 'app.js popup 關閉處理');
+assert(
+  appJsSource.includes('trafficCamSnapshotTimer') && appJsSource.includes('5000'),
+  'app.js 快照 fallback 定時更新',
+);
+assert(
+  styleCss.includes('btn-traffic-cam-toggle') && styleCss.includes('traffic-cam-popup'),
+  'style 路況按鈕與 popup',
 );
 
 if (failed) {

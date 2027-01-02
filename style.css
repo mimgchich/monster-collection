@@ -367,6 +367,84 @@ h1, h2 {
   outline: 2px solid #34d399;
 }
 
+.btn-traffic-cam-toggle {
+  flex: 1 1 calc(50% - 6px);
+  min-height: 48px;
+  font-size: 0.95rem;
+  font-weight: 700;
+  background: linear-gradient(135deg, #1d4ed8, #0369a1);
+  color: #eff6ff;
+}
+
+.btn-traffic-cam-toggle[aria-pressed='true'] {
+  outline: 2px solid #38bdf8;
+}
+
+.traffic-cam-status {
+  flex: 1 1 100%;
+  font-size: 0.75rem;
+  line-height: 1.35;
+  padding-bottom: 4px;
+}
+
+.leaflet-marker-icon.traffic-cam-marker {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: #0f172a;
+  border: 2px solid #38bdf8;
+  border-radius: 50%;
+  box-shadow: 0 1px 5px rgba(0, 0, 0, 0.4);
+  font-size: 11px;
+  line-height: 1;
+}
+
+.leaflet-container .traffic-cam-popup .leaflet-popup-content {
+  margin: 10px 12px;
+  max-height: min(70vh, 420px);
+  overflow-y: auto;
+}
+
+.traffic-cam-popup-inner {
+  font-size: 0.85rem;
+  line-height: 1.4;
+}
+
+.traffic-cam-title {
+  margin: 0 0 4px;
+  font-weight: 700;
+}
+
+.traffic-cam-desc {
+  margin: 0 0 8px;
+  color: var(--muted);
+  font-size: 0.8rem;
+}
+
+.traffic-cam-media {
+  margin: 0 0 8px;
+}
+
+.traffic-cam-stream {
+  display: block;
+  width: 100%;
+  max-width: 300px;
+  aspect-ratio: 16 / 9;
+  object-fit: cover;
+  background: #0f172a;
+  border-radius: 6px;
+}
+
+.traffic-cam-open {
+  margin: 0 0 6px;
+}
+
+.traffic-cam-attrib {
+  margin: 0;
+  font-size: 0.68rem;
+  color: var(--muted);
+}
+
 .sr-only {
   position: absolute;
   width: 1px;

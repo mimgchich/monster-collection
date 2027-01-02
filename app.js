@@ -75,13 +75,16 @@ import {
   normalizeTrailSpeedKmh,
   trailSpeedMps,
   trailSpeedKmh,
-} from './game.js?v=20270102-12';
+} from './game.js?v=20270102-13';
 
 const STORAGE_KEY = 'monster-satellite-v1';
 const MAPILLARY_TOKEN_KEY = 'monster-mapillary-token';
 const MOVE_SPEED_KEY = 'monster-move-speed-multiplier';
-const ASSET_V = '20270102-12';
-const VERSION_LABEL = '日本地址版（1/2）';
+const ASSET_V = '20270102-13';
+const VERSION_LABEL = '即時路況版（1/2）';
+const TRAFFIC_CAM_JSON = `cameras-yilan.json?v=${ASSET_V}`;
+const TRAFFIC_CAM_ATTRIBUTION = '影像：交通部公路局（政府資料開放授權條款第1版）';
+const TRAFFIC_CAM_VIEWPORT_ZOOM = 12;
 const NOMINATIM_SEARCH_INTERVAL_MS = 1100;
 const TRAIL_MAP_ZOOM_2D = 16;
 const OSRM_ROUTE_BASE = 'https://router.project-osrm.org';
@@ -202,6 +205,15 @@ let lastPlayerPosForStreet = { lat: DEFAULT_CENTER[0], lng: DEFAULT_CENTER[1] };
 let streetStopTimer = /** @type {ReturnType<typeof setTimeout>|null} */ (null);
 let streetWasMoving = false;
 let streetProbeInFlight = false;
+
+let trafficCamOn = false;
+let trafficCamLoadInFlight = false;
+/** @type {{ source: string, listUpdated: string, count: number, cameras: object[] }|null} */
+let trafficCamData = null;
+/** @type {L.LayerGroup|null} */
+let trafficCamLayer = null;
+let trafficCamSnapshotTimer = /** @type {ReturnType<typeof setInterval>|null} */ (null);
+let trafficCamMapSyncBound = false;
 
 let trailStreetActive = false;
 let trailPrefetchRunning = false;
@@ -1735,6 +1747,208 @@ function setStreetViewEnabled(on) {
 
 function toggleStreetView() {
   setStreetViewEnabled(!streetViewOn);
+}
+
+function htmlEscape(s) {
+  return String(s)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function formatTrafficCamListDate(iso) {
+  if (!iso) return '';
+  try {
+    return new Date(iso).toLocaleDateString('zh-TW', { timeZone: 'Asia/Taipei' });
+  } catch {
+    return String(iso).slice(0, 10);
+  }
+}
+
+function trafficCamMarkerIcon() {
+  return L.divIcon({
+    className: 'traffic-cam-marker',
+    html: '<span aria-hidden="true">📹</span>',
+    iconSize: [22, 22],
+    iconAnchor: [11, 11],
+  });
+}
+
+function setTrafficCamStatus(msg) {
+  setStatus('trafficCamStatus', msg);
+}
+
+function syncTrafficCamButton() {
+  $('btnTrafficCams')?.setAttribute('aria-pressed', trafficCamOn ? 'true' : 'false');
+}
+
+function stopTrafficCamPopupStream() {
+  if (trafficCamSnapshotTimer != null) {
+    clearInterval(trafficCamSnapshotTimer);
+    trafficCamSnapshotTimer = null;
+  }
+  document.querySelectorAll('.traffic-cam-popup .traffic-cam-stream').forEach((img) => {
+    img.onerror = null;
+    img.removeAttribute('src');
+  });
+}
+
+function startTrafficCamPopupStream(popupEl, cam) {
+  stopTrafficCamPopupStream();
+  const img = popupEl.querySelector('.traffic-cam-stream');
+  if (!img || !cam) return;
+  let snapshotMode = false;
+  const applySnapshot = () => {
+    img.src = `${cam.snapshot}?t=${Date.now()}`;
+  };
+  img.onerror = () => {
+    if (snapshotMode) return;
+    snapshotMode = true;
+    applySnapshot();
+    trafficCamSnapshotTimer = setInterval(applySnapshot, 5000);
+  };
+  img.src = cam.stream;
+}
+
+function buildTrafficCamPopupHtml(cam) {
+  const road = htmlEscape(cam.road || '');
+  const mile = htmlEscape(cam.mile || '');
+  const desc = htmlEscape(cam.desc || '');
+  const stream = htmlEscape(cam.stream || '');
+  return `<div class="traffic-cam-popup-inner">
+    <p class="traffic-cam-title"><strong>${road}</strong>${mile ? ` ${mile}` : ''}</p>
+    <p class="traffic-cam-desc">${desc}</p>
+    <div class="traffic-cam-media">
+      <img class="traffic-cam-stream" width="300" height="169" alt="即時路況影像" />
+    </div>
+    <p class="traffic-cam-open"><a href="${stream}" target="_blank" rel="noopener noreferrer">開啟原始影像</a></p>
+    <p class="traffic-cam-attrib">${TRAFFIC_CAM_ATTRIBUTION}</p>
+  </div>`;
+}
+
+function bindTrafficCamMarkerPopup(marker, cam) {
+  marker.bindPopup(buildTrafficCamPopupHtml(cam), {
+    maxWidth: 340,
+    className: 'traffic-cam-popup',
+    autoPanPaddingTopLeft: L.point(12, 80),
+    autoPanPaddingBottomRight: L.point(12, 100),
+  });
+  marker.on('popupopen', () => {
+    const el = marker.getPopup()?.getElement();
+    if (el) startTrafficCamPopupStream(el, cam);
+  });
+  marker.on('popupclose', () => {
+    stopTrafficCamPopupStream();
+  });
+}
+
+function refreshTrafficCamMarkers() {
+  if (!map || !trafficCamLayer || !trafficCamData?.cameras?.length) return;
+  trafficCamLayer.clearLayers();
+  const zoom = map.getZoom();
+  const bounds = zoom < TRAFFIC_CAM_VIEWPORT_ZOOM ? map.getBounds() : null;
+  const icon = trafficCamMarkerIcon();
+  for (const cam of trafficCamData.cameras) {
+    if (bounds && !bounds.contains([cam.lat, cam.lon])) continue;
+    const marker = L.marker([cam.lat, cam.lon], { icon });
+    bindTrafficCamMarkerPopup(marker, cam);
+    trafficCamLayer.addLayer(marker);
+  }
+}
+
+function onTrafficCamMapViewChange() {
+  if (trafficCamOn) refreshTrafficCamMarkers();
+}
+
+function bindTrafficCamMapEvents() {
+  if (!map || trafficCamMapSyncBound) return;
+  map.on('moveend', onTrafficCamMapViewChange);
+  map.on('zoomend', onTrafficCamMapViewChange);
+  trafficCamMapSyncBound = true;
+}
+
+function unbindTrafficCamMapEvents() {
+  if (!map || !trafficCamMapSyncBound) return;
+  map.off('moveend', onTrafficCamMapViewChange);
+  map.off('zoomend', onTrafficCamMapViewChange);
+  trafficCamMapSyncBound = false;
+}
+
+function setTrafficCamLayerVisible(visible) {
+  if (!map) return;
+  if (!trafficCamLayer) trafficCamLayer = L.layerGroup();
+  if (visible) {
+    if (!map.hasLayer(trafficCamLayer)) trafficCamLayer.addTo(map);
+    bindTrafficCamMapEvents();
+    refreshTrafficCamMarkers();
+  } else {
+    stopTrafficCamPopupStream();
+    map.closePopup();
+    if (map.hasLayer(trafficCamLayer)) map.removeLayer(trafficCamLayer);
+    trafficCamLayer.clearLayers();
+    unbindTrafficCamMapEvents();
+  }
+}
+
+function trafficCamSuccessStatusLine() {
+  const n = trafficCamData?.count ?? trafficCamData?.cameras?.length ?? 0;
+  const date = formatTrafficCamListDate(trafficCamData?.listUpdated);
+  return `宜蘭即時路況 ${n} 支（公路局開放資料，清單日期 ${date}）`;
+}
+
+async function loadTrafficCamDataIfNeeded() {
+  if (trafficCamData) return true;
+  setTrafficCamStatus('載入宜蘭路況鏡頭清單…');
+  trafficCamLoadInFlight = true;
+  try {
+    const res = await fetch(TRAFFIC_CAM_JSON, { cache: 'default' });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const data = await res.json();
+    if (!data?.cameras?.length) throw new Error('清單為空');
+    trafficCamData = data;
+    return true;
+  } catch (err) {
+    const detail = err instanceof Error ? err.message : '未知錯誤';
+    setTrafficCamStatus(`無法載入鏡頭清單（${detail}）。請確認網路後再按「📹 即時路況」重試。`);
+    return false;
+  } finally {
+    trafficCamLoadInFlight = false;
+  }
+}
+
+async function enableTrafficCams() {
+  if (trafficCamLoadInFlight) return;
+  const switchedFrom3d = view3d;
+  if (view3d) toggle3dView();
+  const ok = await loadTrafficCamDataIfNeeded();
+  if (!ok) {
+    trafficCamOn = false;
+    syncTrafficCamButton();
+    return;
+  }
+  trafficCamOn = true;
+  syncTrafficCamButton();
+  setTrafficCamLayerVisible(true);
+  let status = trafficCamSuccessStatusLine();
+  if (switchedFrom3d) status = `已切換至 2D 地圖以顯示鏡頭。${status}`;
+  setTrafficCamStatus(status);
+  setTimeout(() => map?.invalidateSize(), 80);
+}
+
+function disableTrafficCams() {
+  trafficCamOn = false;
+  syncTrafficCamButton();
+  setTrafficCamLayerVisible(false);
+  setTrafficCamStatus('');
+}
+
+function toggleTrafficCams() {
+  if (trafficCamOn) {
+    disableTrafficCams();
+    return;
+  }
+  void enableTrafficCams();
 }
 
 function getFullscreenElement() {
@@ -3604,6 +3818,7 @@ function bindUi() {
   $('btnToggle3d')?.addEventListener('click', toggle3dView);
   $('btnFullscreen')?.addEventListener('click', toggleFullscreen);
   $('btnStreetView')?.addEventListener('click', toggleStreetView);
+  $('btnTrafficCams')?.addEventListener('click', toggleTrafficCams);
   $('btnSaveMapillaryToken')?.addEventListener('click', () => {
     saveMapillaryToken($('mapillaryToken')?.value || '');
     syncMapillaryTokenUi();
