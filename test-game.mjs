@@ -76,6 +76,8 @@ import {
   sortTrailImagesByPosition,
   TRAIL_TAP_STEP_M,
   MAPILLARY_SEARCH_RADIUS_TRAIL_STEPS_M,
+  isUsableTrailImage,
+  filterUsableMapillaryImages,
 } from './game.js';
 
 let failed = 0;
@@ -573,7 +575,78 @@ assert(
   'trail 路線 refetch 超過 200m',
 );
 assert(TRAIL_STREET_REFETCH_M === 200, 'TRAIL_STREET_REFETCH_M 200');
-assert(MAPILLARY_SEARCH_RADIUS_TRAIL_STEPS_M.join(',') === '250,500,1000', 'trail 半徑步進');
+assert(MAPILLARY_SEARCH_RADIUS_TRAIL_STEPS_M.join(',') === '250,500,1000,2000', 'trail 半徑步進含 2000');
+
+assert(!isUsableTrailImage({ id: 'a', thumb_1024_url: 'https://x/y.jpg' }), '無座標不可輪播');
+assert(!isUsableTrailImage({ id: 'b', geometry: { coordinates: [121, 25] } }), '無 thumb 不可輪播');
+assert(
+  isUsableTrailImage({
+    id: 'c',
+    computed_geometry: { coordinates: [121.56, 25.03] },
+    thumb_1024_url: 'https://x/c.jpg',
+  }),
+  'computed_geometry+thumb 可用',
+);
+const filteredUsable = filterUsableMapillaryImages([
+  { id: 'bad', thumb_1024_url: 'https://x/1.jpg' },
+  {
+    id: 'ok',
+    geometry: { coordinates: [121.5659, 25.0342] },
+    thumb_1024_url: 'https://x/2.jpg',
+  },
+]);
+assert(filteredUsable.length === 1 && filteredUsable[0].id === 'ok', 'filterUsable 濾除無效');
+
+const lat101 = 25.0342;
+const lon101 = 121.5659;
+const bboxes101 = tileBboxesForRadius(lat101, lon101, 250);
+assert(bboxes101.length >= 1, '台北101 250m 至少一 tile');
+const pointInAny = bboxes101.some((bbox) => {
+  const [west, south, east, north] = bbox.split(',').map(Number);
+  return lon101 >= west && lon101 <= east && lat101 >= south && lat101 <= north;
+});
+assert(pointInAny, '250m bbox 含台北101中心');
+for (const bbox of bboxes101) {
+  const [west, south, east, north] = bbox.split(',').map(Number);
+  assert(west < east, 'bbox west<east');
+  assert(south < north, 'bbox south<north');
+  const span = bboxSpanDeg(west, south, east, north);
+  assert(span.lonSpan < 0.01 && span.latSpan < 0.01, 'bbox span < 0.01');
+}
+const bbox101 = bboxFor(lat101, lon101, 0.002);
+const [w101, s101, e101, n101] = bbox101.split(',').map(Number);
+assert(w101 === lon101 - 0.002 && e101 === lon101 + 0.002, 'bboxFor 東西順序');
+assert(s101 === lat101 - 0.002 && n101 === lat101 + 0.002, 'bboxFor 南北順序');
+
+let preferredOnlyCalls = 0;
+const preferredOnly = await fetchMapillaryRadiusWithAuthFallback(
+  ['b1'],
+  async (_bbox, mode) => {
+    preferredOnlyCalls += 1;
+    return { ok: true, status: 200, data: [], apiError: null, authModeUsed: mode };
+  },
+  'header',
+);
+assert(preferredOnly.attempts.length === 1 && preferredOnly.attempts[0].authMode === 'header', 'preferredAuth 只試 header');
+assert(preferredOnlyCalls === 1, 'preferredAuth 單次 mock');
+
+const dbgFakeToken = formatStreetDebug({
+  lat: 25.0342,
+  lon: 121.5659,
+  tokenMly: true,
+  tokenKind: 'client',
+  tokenLength: 28,
+  authMode: 'query',
+  httpStatus: 200,
+  radiusCounts: [{ radiusM: 250, count: 0 }, { radiusM: 500, count: 2, usableCount: 1 }],
+  authAttempts: [{ authMode: 'query', httpStatus: 200, count: 2 }],
+  apiErrorMessage: null,
+});
+assert(dbgFakeToken.includes('25.0342') && dbgFakeToken.includes('121.5659'), '診斷含座標');
+assert(dbgFakeToken.includes('疑似 Client token') || dbgFakeToken.includes('Token：'), '診斷含 token 種類');
+assert(dbgFakeToken.includes('授權嘗試') || dbgFakeToken.includes('網址:'), '診斷含授權嘗試');
+assert(dbgFakeToken.includes('250m:') && dbgFakeToken.includes('500m:'), '診斷含半徑張數');
+assert(!dbgFakeToken.includes('MLY|123456|supersecretvalue'), '診斷不含 token 原文');
 
 const prefetchNearEnd = trailPrefetchDistanceSamples(950, 1000);
 assert(prefetchNearEnd.length >= 1, '預取樣本至少目前點');
@@ -601,14 +674,15 @@ const sorted = sortTrailImagesByPosition(
 );
 assert(sorted[0].image.id === 'y', 'sort 最近優先');
 
-assert(appJsSource.includes('步道街景全螢幕版（1/2）'), 'app.js 含新版本標記');
-assert(appJsSource.includes("ASSET_V = '20270102-5'"), 'app.js ASSET_V 20270102-5');
+assert(appJsSource.includes('步道街景修復版（1/2）'), 'app.js 含新版本標記');
+assert(appJsSource.includes("ASSET_V = '20270102-6'"), 'app.js ASSET_V 20270102-6');
 assert(
   appJsSource.includes('TRAIL_SPEED_STORAGE_KEY') || appJsSource.includes(TRAIL_SPEED_STORAGE_KEY),
   'app.js trail speed key',
 );
-assert(indexHtml.includes('步道街景全螢幕版（1/2）'), 'index.html 含版本標記');
-assert(indexHtml.includes('20270102-5'), 'index.html 靜態資源 v=20270102-5');
+assert(indexHtml.includes('步道街景修復版（1/2）'), 'index.html 含版本標記');
+assert(indexHtml.includes('20270102-6'), 'index.html 靜態資源 v=20270102-6');
+assert(indexHtml.includes('id="trailStreetDebug"'), 'index 步道診斷列');
 assert(indexHtml.includes('trail-photo-stage'), 'index 街景全螢幕舞台');
 assert(indexHtml.includes('trail-status-overlay'), 'index 狀態疊層');
 assert(indexHtml.includes('data-trail-kmh="5"'), 'index 步道速度 5');
@@ -659,6 +733,25 @@ assert(
 const styleCss = readFileSync(new URL('./style.css', import.meta.url), 'utf8');
 assert(styleCss.includes('trail-photo-stage'), 'style 街景全螢幕');
 assert(styleCss.includes('#viewMap.trail-mode .map-street-wrap') && styleCss.includes('right:'), 'style 地圖 inset 右下');
+const fsTrailInsetIdx = styleCss.indexOf('body.fs-map #viewMap.trail-mode .map-street-wrap');
+assert(fsTrailInsetIdx >= 0, 'style 含 fs trail map-street-wrap 規則');
+const fsTrailInsetBlock = styleCss.slice(fsTrailInsetIdx, fsTrailInsetIdx + 700);
+assert(
+  /top:\s*auto/.test(fsTrailInsetBlock) &&
+    /left:\s*auto/.test(fsTrailInsetBlock) &&
+    fsTrailInsetBlock.includes('right:') &&
+    fsTrailInsetBlock.includes('bottom:'),
+  'fs trail inset 含 top/left auto 與 right/bottom',
+);
+
+const advanceSliceMatch = appJsSource.match(/function advanceRouteDistance\([\s\S]*?\n\}/);
+assert(advanceSliceMatch, 'advanceRouteDistance 函式可切片');
+const advanceSlice = advanceSliceMatch[0];
+assert(!advanceSlice.includes('showTapStepSpeedBrief'), 'advanceRouteDistance 不呼叫 showTapStepSpeedBrief');
+assert(
+  advanceSlice.includes('showRouteSpeedBrief') || appJsSource.includes('function showRouteSpeedBrief'),
+  'app 含 route-aware 速度 brief',
+);
 assert(styleCss.includes('trail-status-overlay'), 'style 狀態疊層');
 assert(styleCss.includes('body.fs-map'), 'style.css 含 fs-map');
 assert(styleCss.includes('body.fs-map') && styleCss.includes('route-controls'), 'style fs-map routeControls');

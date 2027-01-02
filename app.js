@@ -55,19 +55,20 @@ import {
   shouldRefetchTrailRouteDistance,
   trailPrefetchRoutePoints,
   mergeMapillaryImageLists,
+  filterUsableMapillaryImages,
   sortTrailImagesByPosition,
   TRAIL_SPEED_STORAGE_KEY,
   TRAIL_DEFAULT_SPEED_KMH,
   normalizeTrailSpeedKmh,
   trailSpeedMps,
   trailSpeedKmh,
-} from './game.js?v=20270102-5';
+} from './game.js?v=20270102-6';
 
 const STORAGE_KEY = 'monster-satellite-v1';
 const MAPILLARY_TOKEN_KEY = 'monster-mapillary-token';
 const MOVE_SPEED_KEY = 'monster-move-speed-multiplier';
-const ASSET_V = '20270102-5';
-const VERSION_LABEL = '步道街景全螢幕版（1/2）';
+const ASSET_V = '20270102-6';
+const VERSION_LABEL = '步道街景修復版（1/2）';
 const TRAIL_MAP_ZOOM_2D = 16;
 const OSRM_ROUTE_BASE = 'https://router.project-osrm.org';
 const NOMINATIM_REVERSE = 'https://nominatim.openstreetmap.org/reverse';
@@ -82,6 +83,8 @@ const TOKEN_FORMAT_WARN =
   '這不像 Client Token（應為 MLY|數字|…），請複製 Access Token 欄的 View，不要貼 Client secret';
 const TOKEN_SECRET_WARN =
   '這疑似 Client secret（也以 MLY| 開頭，但 Graph API 會回空資料）。請到 Mapillary dashboard → Developers，點 Access Token 欄的 View，複製 Client Token（MLY|數字|…）貼上，不要貼 Client secret 欄。';
+const TRAIL_TOKEN_FORMAT_STATUS =
+  '疑似貼到 Client secret（會回 HTTP 200 但 0 張），請到 mapillary.com/dashboard/developers 點 Access Token 欄 View 複製 Client Token（MLY|數字|…）在這台裝置重新貼上';
 const DEFAULT_CENTER = [25.033964, 121.564468];
 
 const ESRI_IMG =
@@ -195,6 +198,8 @@ let trailHasShownPhoto = false;
 let trailLastSearchedRadiusM = 1000;
 /** @type {object|null} */
 let trailLastFetchDebug = null;
+/** @type {'query'|'header'|null} */
+let trailPreferredAuth = null;
 /** @type {number} */
 let trailKmh = TRAIL_DEFAULT_SPEED_KMH;
 
@@ -277,6 +282,12 @@ function setMoveSpeedMultiplier(value) {
   moveSpeedMultiplier = normalizeMoveSpeedMultiplier(value);
   saveMoveSpeedMultiplier(moveSpeedMultiplier);
   syncSpeedButtons();
+  if (!gpsMode && routeActive) {
+    if (keysDown.size > 0 || routePlaying || routeHoldDir !== 0) {
+      updateHudSpeed(routeHudSpeedKmh());
+    }
+    return;
+  }
   if (!gpsMode && keysDown.size > 0) {
     updateHudSpeed(manualSpeedKmh(moveSpeedMultiplier));
   }
@@ -324,6 +335,15 @@ function clearTapSpeedTimer() {
 
 function refreshManualHudSpeed() {
   if (gpsMode) return;
+  if (routeActive) {
+    if (keysDown.size > 0) {
+      updateHudSpeed(routeHudSpeedKmh());
+      clearTapSpeedTimer();
+      return;
+    }
+    updateHudSpeed(0);
+    return;
+  }
   if (keysDown.size > 0) {
     updateHudSpeed(manualSpeedKmh(moveSpeedMultiplier));
     clearTapSpeedTimer();
@@ -332,8 +352,24 @@ function refreshManualHudSpeed() {
   updateHudSpeed(0);
 }
 
+function showRouteSpeedBrief() {
+  if (gpsMode || !routeActive) return;
+  updateHudSpeed(routeHudSpeedKmh());
+  clearTapSpeedTimer();
+  tapSpeedTimer = setTimeout(() => {
+    tapSpeedTimer = null;
+    if (gpsMode) return;
+    if (routePlaying || routeHoldDir !== 0 || movementRouteDirectionFromKeys(keysDown) !== 0) return;
+    updateHudSpeed(0);
+  }, 800);
+}
+
 function showTapStepSpeedBrief() {
   if (gpsMode) return;
+  if (routeActive) {
+    showRouteSpeedBrief();
+    return;
+  }
   updateHudSpeed(manualSpeedKmh(moveSpeedMultiplier));
   clearTapSpeedTimer();
   tapSpeedTimer = setTimeout(() => {
@@ -695,10 +731,11 @@ async function fetchMapillaryImagesNear(lat, lon, token) {
 }
 
 /**
- * 步道用：較小半徑步進，避免掃到 2000m 多 tile。
- * @returns {Promise<{ images: object[], searchedRadiusM: number, debug: object }>}
+ * 步道 Mapillary 查詢（半徑步進與街景一致；可快取授權模式）。
+ * @param {'query'|'header'|null} [preferredAuth]
+ * @returns {Promise<{ images: object[], searchedRadiusM: number, debug: object, authMode: 'query'|'header'|null }>}
  */
-async function fetchMapillaryImagesNearTrail(lat, lon, token) {
+async function fetchMapillaryImagesNearTrail(lat, lon, token, preferredAuth = null) {
   let lastRadius = MAPILLARY_SEARCH_RADIUS_TRAIL_STEPS_M[MAPILLARY_SEARCH_RADIUS_TRAIL_STEPS_M.length - 1];
   /** @type {MapillaryAuthMode|null} */
   let resolvedAuth = null;
@@ -709,6 +746,8 @@ async function fetchMapillaryImagesNearTrail(lat, lon, token) {
   /** @type {Map<string, { authMode: string, httpStatus: number, count: number }>} */
   const attemptTotals = new Map();
   let anyTileOk = false;
+  let hadRawButNoUsable = false;
+  const authPref = preferredAuth ?? resolvedAuth;
 
   const recordAttempts = (attempts) => {
     for (const attempt of attempts) {
@@ -724,12 +763,13 @@ async function fetchMapillaryImagesNearTrail(lat, lon, token) {
   for (const radiusM of MAPILLARY_SEARCH_RADIUS_TRAIL_STEPS_M) {
     lastRadius = radiusM;
     const bboxes = tileBboxesForRadius(lat, lon, radiusM);
-    const { images, authMode, attempts, results: tileResults } =
+    const { images: rawImages, authMode, attempts, results: tileResults } =
       await fetchMapillaryRadiusWithAuthFallback(
         bboxes,
         (bbox, mode) => fetchMapillaryImagesInBboxString(bbox, token, mode),
-        resolvedAuth,
+        authPref || resolvedAuth || null,
       );
+    const images = filterUsableMapillaryImages(rawImages);
     recordAttempts(attempts);
     const okTiles = tileResults.filter((r) => r.ok);
     const failTiles = tileResults.filter((r) => !r.ok);
@@ -739,18 +779,22 @@ async function fetchMapillaryImagesNearTrail(lat, lon, token) {
       if (err) apiErrorMessage = err;
     }
     lastHttpStatus = attempts[attempts.length - 1]?.httpStatus ?? lastHttpStatus;
-    radiusCounts.push({ radiusM, count: images.length });
+    radiusCounts.push({ radiusM, count: rawImages.length, usableCount: images.length });
+    if (rawImages.length && !images.length) hadRawButNoUsable = true;
     if (images.length) {
       resolvedAuth = authMode;
       return {
         images,
         searchedRadiusM: radiusM,
+        authMode: resolvedAuth,
+        hadRawButNoUsable,
         debug: buildStreetDebugPayload(
           lat, lon, token, resolvedAuth, lastHttpStatus, radiusCounts, apiErrorMessage,
           [...attemptTotals.values()],
         ),
       };
     }
+    if (authMode && okTiles.length) resolvedAuth = authMode;
   }
 
   const debug = buildStreetDebugPayload(
@@ -762,7 +806,13 @@ async function fetchMapillaryImagesNearTrail(lat, lon, token) {
     err.streetDebug = debug;
     throw err;
   }
-  return { images: [], searchedRadiusM: lastRadius, debug };
+  return {
+    images: [],
+    searchedRadiusM: lastRadius,
+    authMode: resolvedAuth,
+    hadRawButNoUsable,
+    debug,
+  };
 }
 
 function buildStreetDebugPayload(lat, lon, token, authMode, httpStatus, radiusCounts, apiErrorMessage, authAttempts = []) {
@@ -970,6 +1020,20 @@ function clearTrailPhotoDwellTimer() {
 const TRAIL_NO_TOKEN_MSG =
   '此裝置尚未儲存 Mapillary token（token 只存在貼上的那台裝置）。請在🚶街景逛街貼上 Client Token 後再開步道。';
 
+function trailTokenFormatStatus(token) {
+  const cls = classifyMapillaryToken(token);
+  if (cls.kind === 'secret_like' || cls.kind === 'non_client' || cls.kind === 'mly_malformed') {
+    return TRAIL_TOKEN_FORMAT_STATUS;
+  }
+  return '';
+}
+
+function renderTrailStreetDebug() {
+  const el = $('trailStreetDebug');
+  if (!el) return;
+  el.textContent = trailLastFetchDebug ? formatStreetDebug(trailLastFetchDebug) : '';
+}
+
 function setTrailStreetStatus(msg) {
   const el = $('trailStreetStatus');
   if (el) el.textContent = msg || '';
@@ -992,13 +1056,25 @@ function trailStatusRotatingLine() {
   return `附近 ${trailPhotoList.length} 張街景輪播中${pauseNote}`;
 }
 
-function updateTrailStatusAfterFetch({ searchedRadiusM, debug, hadError = false }) {
+function updateTrailStatusAfterFetch({
+  searchedRadiusM,
+  debug,
+  hadError = false,
+  hadRawButNoUsable = false,
+}) {
   trailLastSearchedRadiusM = searchedRadiusM;
   if (debug) trailLastFetchDebug = debug;
   if (!trailStreetActive) return;
+  renderTrailStreetDebug();
   const token = getMapillaryToken();
   if (!token) {
     setTrailStreetStatus(TRAIL_NO_TOKEN_MSG);
+    setTrailStreetMetaFromEntry(null);
+    return;
+  }
+  const tokenWarn = trailTokenFormatStatus(token);
+  if (tokenWarn && !trailPhotoList.length) {
+    setTrailStreetStatus(tokenWarn);
     setTrailStreetMetaFromEntry(null);
     return;
   }
@@ -1017,14 +1093,20 @@ function updateTrailStatusAfterFetch({ searchedRadiusM, debug, hadError = false 
     return;
   }
   const r = searchedRadiusM ?? trailLastSearchedRadiusM;
-  setTrailStreetStatus(
-    `這段方圓 ${r} 公尺內尚無街景照，請繼續走／系統會沿路預取前方照片`,
-  );
+  if (hadRawButNoUsable) {
+    setTrailStreetStatus(
+      `API 有回傳照片但缺少座標或縮圖，無法輪播（方圓 ${r} 公尺內可用 0 張）；請繼續走或檢查診斷列`,
+    );
+  } else {
+    setTrailStreetStatus(
+      `這段方圓 ${r} 公尺內尚無街景照，請繼續走／系統會沿路預取前方照片`,
+    );
+  }
   setTrailStreetMetaFromEntry(null);
 }
 
 function mergeTrailImagesIntoCache(images) {
-  for (const img of images ?? []) {
+  for (const img of filterUsableMapillaryImages(images)) {
     if (img?.id) trailImageCacheById.set(img.id, img);
   }
 }
@@ -1131,19 +1213,33 @@ async function drainTrailStreetPrefetch(force) {
   const points = trailPrefetchRoutePoints(routeCoords, routeCumDist, routeDoneM, routeTotalM);
   let lastRadius = trailLastSearchedRadiusM;
   let hadError = false;
+  let lastHadRawButNoUsable = false;
   try {
     for (let i = 0; i < points.length; i++) {
       if (!trailStreetActive) break;
       const pt = points[i];
       try {
-        const { images, searchedRadiusM, debug } = await fetchMapillaryImagesNearTrail(pt.lat, pt.lng, token);
+        const {
+          images,
+          searchedRadiusM,
+          debug,
+          authMode,
+          hadRawButNoUsable = false,
+        } = await fetchMapillaryImagesNearTrail(pt.lat, pt.lng, token, trailPreferredAuth);
+        if (authMode) trailPreferredAuth = authMode;
+        lastHadRawButNoUsable = hadRawButNoUsable;
         lastRadius = searchedRadiusM;
         mergeTrailImagesIntoCache(images);
         rebuildTrailPhotoListForPosition(playerLat, playerLng);
         if (images.length && (i === 0 || !trailHasShownPhoto)) {
           refreshTrailPhotoUi({ preferReselect: !trailHasShownPhoto });
         }
-        updateTrailStatusAfterFetch({ searchedRadiusM, debug, hadError: false });
+        updateTrailStatusAfterFetch({
+          searchedRadiusM,
+          debug,
+          hadError: false,
+          hadRawButNoUsable,
+        });
         if (images.length && i === 0) trailLastFetchRouteM = routeDoneM;
       } catch (err) {
         hadError = true;
@@ -1156,7 +1252,12 @@ async function drainTrailStreetPrefetch(force) {
       }
     }
     if (!trailPhotoList.length && !trailHasShownPhoto) {
-      updateTrailStatusAfterFetch({ searchedRadiusM: lastRadius, debug: trailLastFetchDebug, hadError });
+      updateTrailStatusAfterFetch({
+        searchedRadiusM: lastRadius,
+        debug: trailLastFetchDebug,
+        hadError,
+        hadRawButNoUsable: lastHadRawButNoUsable,
+      });
     }
     if (trailLastFetchRouteM == null && points.length) trailLastFetchRouteM = routeDoneM;
   } finally {
@@ -1207,8 +1308,11 @@ function enableTrailStreetUi() {
   trailPhotoIndex = 0;
   trailHasShownPhoto = false;
   trailLastFetchDebug = null;
+  trailPreferredAuth = null;
   const token = getMapillaryToken();
-  setTrailStreetStatus(token ? '街景照查詢中…' : TRAIL_NO_TOKEN_MSG);
+  const tokenWarn = token ? trailTokenFormatStatus(token) : '';
+  setTrailStreetStatus(tokenWarn || (token ? '街景照查詢中…' : TRAIL_NO_TOKEN_MSG));
+  renderTrailStreetDebug();
   applyTrailMapViewport();
   requestTrailStreetPrefetch({ force: true });
 }
@@ -1941,7 +2045,7 @@ function advanceRouteDistance(deltaM) {
     isWalking = true;
     updateHudSpeed(routeHudSpeedKmh());
     clearTapSpeedTimer();
-    showTapStepSpeedBrief();
+    if (!routePlaying) showRouteSpeedBrief();
     if (routeMode === 'flight' && prev < routeTotalM * 0.08 && routeDoneM > 0) {
       const progress = routeTotalM > 0 ? routeDoneM / routeTotalM : 0;
       setStatus('routeStatus', `✈ ${flightPhaseLabel(progress)} — 沿航線飛行中`);

@@ -537,7 +537,14 @@ export function formatStreetDebug(d) {
             ? 'MLY|是'
             : '非 Client token';
   const tok = `Token：${kindLabel}，長度 ${d.tokenLength}`;
-  const counts = (d.radiusCounts ?? []).map(({ radiusM, count }) => `${radiusM}m:${count}`).join(' ');
+  const counts = (d.radiusCounts ?? [])
+    .map(({ radiusM, count, usableCount }) => {
+      if (usableCount != null && usableCount !== count) {
+        return `${radiusM}m:API${count}/可用${usableCount}`;
+      }
+      return `${radiusM}m:${count}`;
+    })
+    .join(' ');
   const parts = [coord, tok];
   if (d.authAttempts?.length) {
     const attempts = d.authAttempts
@@ -962,8 +969,25 @@ export const trailCrossfadeMs = 1500;
 /** 步道行走中重新抓取街景的最小路線進度位移（公尺） */
 export const TRAIL_STREET_REFETCH_M = 200;
 
-/** 步道 Mapillary 搜尋半徑步進（公尺） */
-export const MAPILLARY_SEARCH_RADIUS_TRAIL_STEPS_M = [250, 500, 1000];
+/** 步道 Mapillary 搜尋半徑步進（公尺，與街景模式一致） */
+export const MAPILLARY_SEARCH_RADIUS_TRAIL_STEPS_M = [250, 500, 1000, 2000];
+
+/**
+ * 步道輪播用：須有縮圖且可解析座標（geometry 或 computed_geometry）。
+ * @param {MapillaryImageLike|null|undefined} img
+ */
+export function isUsableTrailImage(img) {
+  if (!img?.thumb_1024_url) return false;
+  return imageCoordinates(img) != null;
+}
+
+/**
+ * @param {MapillaryImageLike[]|null|undefined} images
+ * @returns {MapillaryImageLike[]}
+ */
+export function filterUsableMapillaryImages(images) {
+  return (images ?? []).filter(isUsableTrailImage);
+}
 
 /** 步道沿路預取位移（公尺，相對目前位置） */
 export const TRAIL_PREFETCH_AHEAD_M = [0, 100, 300, 600];
