@@ -2339,3 +2339,140 @@ body.fs-map.trail-mode-on .trail-status-overlay {
   position: fixed;
   z-index: 605;
 }
+
+.walk-test-panel {
+  margin: 8px 12px 0;
+  padding: 12px;
+  padding-bottom: max(16px, env(safe-area-inset-bottom, 0px));
+  background: var(--surface);
+  border-radius: 12px;
+  border: 1px solid rgba(148, 163, 184, 0.25);
+}
+
+.walk-test-panel.hidden {
+  display: none;
+}
+
+.walk-test-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.walk-test-title {
+  margin: 0;
+  font-size: 1.05rem;
+  font-weight: 700;
+}
+
+.walk-test-close {
+  min-height: 44px;
+  min-width: 44px;
+  touch-action: manipulation;
+}
+
+.walk-test-hint {
+  font-size: 0.8rem;
+  color: #94a3b8;
+  line-height: 1.4;
+  margin: 0 0 10px;
+}
+
+.walk-video-wrap {
+  position: relative;
+  width: 100%;
+  max-width: 480px;
+  margin: 0 auto 12px;
+  aspect-ratio: 3 / 4;
+  background: #020617;
+  border-radius: 12px;
+  overflow: hidden;
+  transform: scaleX(-1);
+}
+
+.walk-video,
+.walk-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+.walk-canvas {
+  pointer-events: none;
+}
+
+.walk-step-count {
+  text-align: center;
+  font-size: 2.5rem;
+  font-weight: 800;
+  margin: 4px 0 12px;
+  letter-spacing: 0.02em;
+}
+
+.walk-stats-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px 12px;
+  margin: 0 0 14px;
+}
+
+.walk-stat dt {
+  font-size: 0.72rem;
+  color: #94a3b8;
+  margin: 0 0 2px;
+}
+
+.walk-stat dd {
+  margin: 0;
+  font-size: 1.35rem;
+  font-weight: 700;
+  line-height: 1.2;
+}
+
+.walk-control-btns {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.walk-btn-lg {
+  min-height: 48px;
+  min-width: 48px;
+  flex: 1 1 auto;
+  touch-action: manipulation;
+  font-size: 0.95rem;
+}
+
+#btnWalkCameraStart.walk-btn-lg {
+  flex: 1 1 100%;
+}
+
+.walk-status {
+  font-size: 0.82rem;
+  color: #cbd5e1;
+  min-height: 2.6em;
+  line-height: 1.35;
+  margin: 0 0 12px;
+}
+
+.walk-sensitivity-row {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 0.85rem;
+}
+
+.walk-sensitivity-row input[type='range'] {
+  width: 100%;
+  min-height: 44px;
+}
+
+.walk-sensitivity-row .btn {
+  align-self: flex-start;
+  min-height: 44px;
+}

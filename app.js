@@ -110,13 +110,26 @@ import {
   upsertCameraRecord,
   removeCameraRecordAt,
   formatCameraRecordCoordsLine,
-} from './game.js?v=20270102-22';
+  createWalkStepDetector,
+  WALK_SENSITIVITY_STORAGE_KEY,
+  WALK_DEFAULT_LIFT_PCT,
+  POSE_L_ANKLE,
+  POSE_R_ANKLE,
+  POSE_L_KNEE,
+  POSE_R_KNEE,
+} from './game.js?v=20270102-23';
 
 const STORAGE_KEY = 'monster-satellite-v1';
 const MAPILLARY_TOKEN_KEY = 'monster-mapillary-token';
 const MOVE_SPEED_KEY = 'monster-move-speed-multiplier';
-const ASSET_V = '20270102-22';
-const VERSION_LABEL = '國道標記版（1/2）';
+const ASSET_V = '20270102-23';
+const VERSION_LABEL = '走路測試版（1/2）';
+
+const WALK_VISION_PKG = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14';
+const WALK_POSE_MODEL_URL =
+  'https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_full/float16/1/pose_landmarker_full.task';
+const WALK_MODEL_LOAD_TIMEOUT_MS = 120000;
+const WALK_ANKLE_VIS_MIN = 0.35;
 const TRAFFIC_CAM_MARKER_Z = 800;
 const TRAFFIC_CAM_DEFER_MAX_MS = 2500;
 const TRAFFIC_CAM_FLY_ZOOM_MIN = 15;
@@ -2930,6 +2943,7 @@ function onFullscreenChange() {
 
 function navTo(view) {
   if (view !== 'map') {
+    stopWalkTestCamera('已離開地圖，攝影機已停止');
     pauseTrailStreetTimers();
     if (mapFullscreenActive) exitMapFullscreenMode();
   }
@@ -3672,6 +3686,399 @@ function toggleCameraRecordsPanel(forceOpen) {
   loadCameraRecordsFromStorage();
   renderCameraRecordList();
   panel.classList.remove('hidden');
+  if (!document.body.classList.contains('fs-map')) {
+    panel.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  }
+}
+
+/** @type {import('@mediapipe/tasks-vision').PoseLandmarker|null} */
+let walkPoseLandmarker = null;
+/** @type {Promise<import('@mediapipe/tasks-vision').PoseLandmarker>|null} */
+let walkPoseLoadPromise = null;
+/** @type {MediaStream|null} */
+let walkMediaStream = null;
+let walkDetectRaf = 0;
+let walkCameraActive = false;
+let walkCameraStarting = false;
+let walkModelLoadTicker = 0;
+let walkLastVideoDetectMs = 0;
+/** @type {'L'|'R'|null} */
+let walkStepFlashSide = null;
+let walkStepFlashUntil = 0;
+
+let walkLiftThreshold = WALK_DEFAULT_LIFT_PCT;
+const walkStepDetector = createWalkStepDetector({ liftThreshold: walkLiftThreshold });
+
+const WALK_POSE_CONNECTIONS = [
+  [11, 12],
+  [11, 13],
+  [13, 15],
+  [12, 14],
+  [14, 16],
+  [11, 23],
+  [12, 24],
+  [23, 24],
+  [23, 25],
+  [25, 27],
+  [24, 26],
+  [26, 28],
+];
+
+function loadWalkSensitivityFromStorage() {
+  try {
+    const raw = localStorage.getItem(WALK_SENSITIVITY_STORAGE_KEY);
+    const n = Number(raw);
+    if (Number.isFinite(n) && n >= 2 && n <= 8) {
+      walkLiftThreshold = n;
+    }
+  } catch {
+    /* ignore */
+  }
+  walkStepDetector.setLiftThreshold(walkLiftThreshold);
+  const slider = $('walkSensitivity');
+  const valEl = $('walkSensitivityVal');
+  if (slider) slider.value = String(walkLiftThreshold);
+  if (valEl) valEl.textContent = String(walkLiftThreshold);
+}
+
+function saveWalkSensitivityToStorage(v) {
+  try {
+    localStorage.setItem(WALK_SENSITIVITY_STORAGE_KEY, String(v));
+  } catch {
+    /* ignore */
+  }
+}
+
+function setWalkStatus(text) {
+  const el = $('walkStatus');
+  if (el) el.textContent = text;
+}
+
+function setWalkDetectState(text) {
+  const el = $('walkDetectState');
+  if (el) el.textContent = text;
+}
+
+function syncWalkCameraButtons() {
+  const start = $('btnWalkCameraStart');
+  const stop = $('btnWalkCameraStop');
+  if (start) {
+    start.disabled = walkCameraActive || walkCameraStarting;
+    start.textContent = walkCameraActive ? '偵測中…' : walkCameraStarting ? '啟動中…' : '開啟攝影機';
+  }
+  if (stop) stop.disabled = !walkCameraActive && !walkCameraStarting;
+}
+
+function renderWalkStats(tMs) {
+  const s = walkStepDetector.stats(tMs);
+  const stepEl = $('walkStepCount');
+  if (stepEl) stepEl.textContent = `${s.steps} 步`;
+  const cadEl = $('walkCadence');
+  if (cadEl) cadEl.textContent = String(Math.round(s.cadenceSpm));
+  const spdEl = $('walkSpeed');
+  if (spdEl) spdEl.textContent = s.speedKmh.toFixed(1);
+  const faceEl = $('walkFacing');
+  if (faceEl) faceEl.textContent = s.facing.label;
+}
+
+function walkPoseVisible(landmarks) {
+  if (!landmarks?.length) return false;
+  const ls = landmarks[11];
+  const rs = landmarks[12];
+  const la = landmarks[POSE_L_ANKLE];
+  const ra = landmarks[POSE_R_ANKLE];
+  if (!ls || !rs || !la || !ra) return false;
+  if ((ls.visibility ?? 0) < 0.25 || (rs.visibility ?? 0) < 0.25) return false;
+  return (la.visibility ?? 0) >= WALK_ANKLE_VIS_MIN && (ra.visibility ?? 0) >= WALK_ANKLE_VIS_MIN;
+}
+
+function walkLandmarkCanvasPoint(lm, video, canvas) {
+  const vw = video.videoWidth || 1;
+  const vh = video.videoHeight || 1;
+  const cw = canvas.clientWidth || 1;
+  const ch = canvas.clientHeight || 1;
+  const scale = Math.min(cw / vw, ch / vh);
+  const dispW = vw * scale;
+  const dispH = vh * scale;
+  const ox = (cw - dispW) / 2;
+  const oy = (ch - dispH) / 2;
+  return {
+    x: ox + lm.x * dispW,
+    y: oy + lm.y * dispH,
+  };
+}
+
+function drawWalkPoseOverlay(landmarks, video, canvas, nowMs) {
+  const ctx = canvas.getContext('2d');
+  if (!ctx || !landmarks?.length) return;
+  const dpr = window.devicePixelRatio || 1;
+  const cw = canvas.clientWidth;
+  const ch = canvas.clientHeight;
+  if (canvas.width !== Math.round(cw * dpr) || canvas.height !== Math.round(ch * dpr)) {
+    canvas.width = Math.round(cw * dpr);
+    canvas.height = Math.round(ch * dpr);
+  }
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, cw, ch);
+
+  const visMin = 0.25;
+  const joint = (i) => {
+    const lm = landmarks[i];
+    if (!lm || (lm.visibility ?? 0) < visMin) return null;
+    return walkLandmarkCanvasPoint(lm, video, canvas);
+  };
+
+  ctx.lineWidth = 3;
+  ctx.strokeStyle = 'rgba(56, 189, 248, 0.9)';
+  for (const [a, b] of WALK_POSE_CONNECTIONS) {
+    const pa = joint(a);
+    const pb = joint(b);
+    if (!pa || !pb) continue;
+    ctx.beginPath();
+    ctx.moveTo(pa.x, pa.y);
+    ctx.lineTo(pb.x, pb.y);
+    ctx.stroke();
+  }
+
+  const flash = walkStepFlashUntil > nowMs ? walkStepFlashSide : null;
+  const drawDot = (i, fill, radius) => {
+    const p = joint(i);
+    if (!p) return;
+    let r = radius;
+    if ((i === POSE_L_ANKLE || i === POSE_L_KNEE) && flash === 'L') r *= 1.65;
+    if ((i === POSE_R_ANKLE || i === POSE_R_KNEE) && flash === 'R') r *= 1.65;
+    ctx.beginPath();
+    ctx.fillStyle = fill;
+    ctx.arc(p.x, p.y, r, 0, Math.PI * 2);
+    ctx.fill();
+  };
+
+  for (let i = 0; i < landmarks.length; i += 1) {
+    drawDot(i, 'rgba(248, 250, 252, 0.85)', 4);
+  }
+  drawDot(POSE_L_ANKLE, '#4ade80', 7);
+  drawDot(POSE_R_ANKLE, '#fb923c', 7);
+  drawDot(POSE_L_KNEE, '#86efac', 5);
+  drawDot(POSE_R_KNEE, '#fdba74', 5);
+}
+
+function clearWalkCanvas() {
+  const canvas = $('walkCanvas');
+  const ctx = canvas?.getContext('2d');
+  if (!ctx || !canvas) return;
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+}
+
+function walkModelLoadTimeout(ms) {
+  return new Promise((_, reject) => {
+    setTimeout(() => reject(new Error('模型載入逾時（120 秒）')), ms);
+  });
+}
+
+function clearWalkModelLoadTicker() {
+  if (walkModelLoadTicker) {
+    clearInterval(walkModelLoadTicker);
+    walkModelLoadTicker = 0;
+  }
+}
+
+async function ensureWalkPoseLandmarker() {
+  if (walkPoseLandmarker) return walkPoseLandmarker;
+  if (walkPoseLoadPromise) return walkPoseLoadPromise;
+  const loadStarted = performance.now();
+  setWalkStatus('載入模型中…已等 0 秒');
+  walkModelLoadTicker = window.setInterval(() => {
+    const sec = Math.floor((performance.now() - loadStarted) / 1000);
+    setWalkStatus(`載入模型中…已等 ${sec} 秒`);
+  }, 1000);
+
+  walkPoseLoadPromise = (async () => {
+    try {
+      const vision = await import(`${WALK_VISION_PKG}/vision_bundle.mjs`);
+      const { FilesetResolver, PoseLandmarker } = vision;
+      const fileset = await FilesetResolver.forVisionTasks(`${WALK_VISION_PKG}/wasm`);
+      const shared = {
+        runningMode: 'VIDEO',
+        numPoses: 1,
+        outputSegmentationMasks: false,
+      };
+      const tryCreate = async (delegate) =>
+        PoseLandmarker.createFromOptions(fileset, {
+          ...shared,
+          baseOptions: {
+            modelAssetPath: WALK_POSE_MODEL_URL,
+            delegate,
+          },
+        });
+
+      let landmarker;
+      try {
+        landmarker = await Promise.race([tryCreate('GPU'), walkModelLoadTimeout(WALK_MODEL_LOAD_TIMEOUT_MS)]);
+      } catch {
+        landmarker = await Promise.race([tryCreate('CPU'), walkModelLoadTimeout(WALK_MODEL_LOAD_TIMEOUT_MS)]);
+      }
+      walkPoseLandmarker = landmarker;
+      return landmarker;
+    } finally {
+      clearWalkModelLoadTicker();
+    }
+  })();
+
+  return walkPoseLoadPromise;
+}
+
+function cancelWalkDetectLoop() {
+  if (walkDetectRaf) {
+    cancelAnimationFrame(walkDetectRaf);
+    walkDetectRaf = 0;
+  }
+}
+
+function stopWalkMediaTracks() {
+  if (walkMediaStream) {
+    walkMediaStream.getTracks().forEach((t) => t.stop());
+    walkMediaStream = null;
+  }
+  const video = $('walkVideo');
+  if (video) {
+    video.srcObject = null;
+  }
+  clearWalkCanvas();
+}
+
+function stopWalkTestCamera(statusMsg) {
+  cancelWalkDetectLoop();
+  stopWalkMediaTracks();
+  walkCameraActive = false;
+  walkCameraStarting = false;
+  walkLastVideoDetectMs = 0;
+  clearWalkModelLoadTicker();
+  syncWalkCameraButtons();
+  if (statusMsg) setWalkStatus(statusMsg);
+  if (!statusMsg && !walkCameraActive) {
+    setWalkStatus('尚未開啟攝影機');
+    setWalkDetectState('未開啟');
+  } else if (statusMsg?.includes('停止') || statusMsg?.includes('關閉') || statusMsg?.includes('離開')) {
+    setWalkDetectState('已停止');
+  }
+}
+
+function walkDetectLoop() {
+  if (!walkCameraActive) return;
+  const video = $('walkVideo');
+  const canvas = $('walkCanvas');
+  if (!video || !canvas || !walkPoseLandmarker) {
+    walkDetectRaf = requestAnimationFrame(walkDetectLoop);
+    return;
+  }
+  if (video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA) {
+    let ts = performance.now();
+    if (ts <= walkLastVideoDetectMs) ts = walkLastVideoDetectMs + 1;
+    walkLastVideoDetectMs = ts;
+    const result = walkPoseLandmarker.detectForVideo(video, ts);
+    const landmarks = result.landmarks?.[0];
+    const nowMs = Date.now();
+
+    if (!walkPoseVisible(landmarks)) {
+      setWalkDetectState('請全身入鏡（看得到雙腳）');
+      drawWalkPoseOverlay(landmarks, video, canvas, nowMs);
+      renderWalkStats(nowMs);
+    } else {
+      setWalkDetectState('偵測中');
+      const evt = walkStepDetector.pushFrame({ tMs: nowMs, landmarks });
+      if (evt) {
+        walkStepFlashSide = evt.side;
+        walkStepFlashUntil = nowMs + 320;
+      }
+      drawWalkPoseOverlay(landmarks, video, canvas, nowMs);
+      renderWalkStats(nowMs);
+    }
+  }
+  walkDetectRaf = requestAnimationFrame(walkDetectLoop);
+}
+
+async function startWalkTestCamera() {
+  if (walkCameraActive || walkCameraStarting) return;
+  const video = $('walkVideo');
+  if (!video) return;
+  walkCameraStarting = true;
+  syncWalkCameraButtons();
+  setWalkStatus('正在請求攝影機權限…');
+  setWalkDetectState('啟動中');
+
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({
+      audio: false,
+      video: { facingMode: 'user', width: { ideal: 1280 }, height: { ideal: 720 } },
+    });
+    walkMediaStream = stream;
+    video.srcObject = stream;
+    await video.play();
+
+    setWalkStatus('載入姿勢模型…');
+    await ensureWalkPoseLandmarker();
+
+    walkCameraActive = true;
+    walkCameraStarting = false;
+    walkLastVideoDetectMs = 0;
+    syncWalkCameraButtons();
+    setWalkStatus('偵測中：請全身入鏡並原地踏步');
+    setWalkDetectState('偵測中');
+    cancelWalkDetectLoop();
+    walkDetectRaf = requestAnimationFrame(walkDetectLoop);
+  } catch (err) {
+    stopWalkMediaTracks();
+    walkCameraActive = false;
+    walkCameraStarting = false;
+    if (!walkPoseLandmarker) walkPoseLoadPromise = null;
+    syncWalkCameraButtons();
+    const msg = err instanceof Error ? err.message : String(err);
+    let hint = '請檢查瀏覽器權限後再按「開啟攝影機」。';
+    if (/permission|denied|NotAllowed/i.test(msg)) {
+      hint = '權限被拒絕：請到瀏覽器設定允許相機，再按「開啟攝影機」。';
+    } else if (/逾時|timeout/i.test(msg)) {
+      hint = '網路或模型載入逾時：請確認可連線後再試。';
+    }
+    setWalkStatus(`失敗：${msg}。${hint}`);
+    setWalkDetectState('失敗');
+  }
+}
+
+function onWalkReset() {
+  walkStepDetector.reset();
+  walkStepFlashSide = null;
+  walkStepFlashUntil = 0;
+  renderWalkStats(Date.now());
+  if (!walkCameraActive) {
+    setWalkDetectState('未開啟');
+  }
+}
+
+function onWalkSensitivityChange() {
+  const slider = $('walkSensitivity');
+  if (!slider) return;
+  const n = Number(slider.value);
+  if (!Number.isFinite(n)) return;
+  walkLiftThreshold = n;
+  walkStepDetector.setLiftThreshold(n);
+  saveWalkSensitivityToStorage(n);
+  const valEl = $('walkSensitivityVal');
+  if (valEl) valEl.textContent = String(n);
+}
+
+function toggleWalkTestPanel(forceOpen) {
+  const panel = $('walkTestPanel');
+  if (!panel) return;
+  const willOpen = typeof forceOpen === 'boolean' ? forceOpen : panel.classList.contains('hidden');
+  if (!willOpen) {
+    panel.classList.add('hidden');
+    stopWalkTestCamera('已關閉面板，攝影機已停止');
+    return;
+  }
+  panel.classList.remove('hidden');
+  setWalkDetectState('未開啟');
+  setWalkStatus('尚未開啟攝影機');
+  syncWalkCameraButtons();
   if (!document.body.classList.contains('fs-map')) {
     panel.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
   }
@@ -5052,6 +5459,26 @@ function bindUi() {
   $('btnTrailRecordSave')?.addEventListener('click', () => onTrailRecordSave());
   $('btnCameraRecordsOpen')?.addEventListener('click', () => toggleCameraRecordsPanel());
   $('btnCameraRecordsClose')?.addEventListener('click', () => toggleCameraRecordsPanel(false));
+  $('btnWalkTestOpen')?.addEventListener('click', () => toggleWalkTestPanel());
+  $('btnWalkTestClose')?.addEventListener('click', () => toggleWalkTestPanel(false));
+  $('btnWalkCameraStart')?.addEventListener('click', () => {
+    startWalkTestCamera();
+  });
+  $('btnWalkCameraStop')?.addEventListener('click', () => {
+    stopWalkTestCamera('已停止攝影機');
+    setWalkStatus('已停止');
+  });
+  $('btnWalkReset')?.addEventListener('click', () => onWalkReset());
+  $('walkSensitivity')?.addEventListener('input', () => onWalkSensitivityChange());
+  $('btnWalkSensitivityReset')?.addEventListener('click', () => {
+    walkLiftThreshold = WALK_DEFAULT_LIFT_PCT;
+    walkStepDetector.setLiftThreshold(walkLiftThreshold);
+    saveWalkSensitivityToStorage(walkLiftThreshold);
+    const slider = $('walkSensitivity');
+    if (slider) slider.value = String(WALK_DEFAULT_LIFT_PCT);
+    const valEl = $('walkSensitivityVal');
+    if (valEl) valEl.textContent = String(WALK_DEFAULT_LIFT_PCT);
+  });
   $('btnTrafficCamRecordSave')?.addEventListener('click', () => {
     saveCameraRecordFromCam(trafficCamSelectedCam);
   });
@@ -5145,6 +5572,7 @@ function bindUi() {
 
 function init() {
   $('versionTag').textContent = VERSION_LABEL;
+  loadWalkSensitivityFromStorage();
   loadTrailRecordsFromStorage();
   loadCameraRecordsFromStorage();
   syncFullscreenButtonLabel();

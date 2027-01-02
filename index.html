@@ -4,18 +4,18 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
   <meta name="theme-color" content="#0f172a" />
-  <meta name="game-version" content="國道標記版（1/2）" />
+  <meta name="game-version" content="走路測試版（1/2）" />
   <title>怪獸收集・衛星街道版</title>
-  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css?v=20270102-22" />
-  <link rel="stylesheet" href="https://unpkg.com/maplibre-gl@4/dist/maplibre-gl.css?v=20270102-22" />
-  <link rel="stylesheet" href="style.css?v=20270102-22" />
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css?v=20270102-23" />
+  <link rel="stylesheet" href="https://unpkg.com/maplibre-gl@4/dist/maplibre-gl.css?v=20270102-23" />
+  <link rel="stylesheet" href="style.css?v=20270102-23" />
 </head>
 <body>
   <div id="app">
     <header class="top-bar">
       <div class="brand">
         <h1>怪獸收集</h1>
-        <span class="version-tag" id="versionTag">國道標記版（1/2）</span>
+        <span class="version-tag" id="versionTag">走路測試版（1/2）</span>
       </div>
       <div class="top-actions">
         <button type="button" id="btnCheckUpdate" class="btn ghost">檢查更新</button>
@@ -54,6 +54,7 @@
         <button type="button" id="btnFullscreen" class="btn">全螢幕</button>
         <button type="button" id="btnStreetView" class="btn btn-street-toggle" aria-pressed="false">🚶 街景逛街</button>
         <button type="button" id="btnTrafficCams" class="btn btn-traffic-cam-toggle" aria-pressed="false">📹 即時路況</button>
+        <button type="button" id="btnWalkTestOpen" class="btn">🚶 走路測試</button>
         <button type="button" id="btnCameraRecordsOpen" class="btn btn-records-toggle">📹 攝影機紀錄</button>
         <span class="inline-status traffic-cam-status" id="trafficCamStatus" aria-live="polite"></span>
         <div id="trafficCamNearestPanel" class="traffic-cam-nearest-panel hidden" aria-label="最近路況鏡頭">
@@ -108,6 +109,47 @@
         <p class="route-hint" id="routeHint">飛機：輸入機場或城市，如桃園機場 → 東京</p>
         <button type="button" id="routePlan" class="btn primary route-plan-btn">規劃路線</button>
         <p class="inline-status" id="routeStatus" aria-live="polite"></p>
+      </section>
+      <section id="walkTestPanel" class="walk-test-panel hidden" aria-label="走路測試">
+        <div class="walk-test-head">
+          <h3 class="walk-test-title">🚶 走路測試</h3>
+          <button type="button" id="btnWalkTestClose" class="btn ghost walk-test-close">關閉</button>
+        </div>
+        <p class="walk-test-hint">手機放遠一點、全身入鏡，在原地踏步。前鏡頭畫面會像照鏡子一樣左右對調。</p>
+        <div class="walk-video-wrap">
+          <video id="walkVideo" class="walk-video" playsinline muted></video>
+          <canvas id="walkCanvas" class="walk-canvas" aria-hidden="true"></canvas>
+        </div>
+        <p id="walkStepCount" class="walk-step-count" aria-live="polite">0 步</p>
+        <dl class="walk-stats-grid">
+          <div class="walk-stat">
+            <dt>步頻</dt>
+            <dd><span id="walkCadence">0</span> 步/分</dd>
+          </div>
+          <div class="walk-stat">
+            <dt>估計速度</dt>
+            <dd><span id="walkSpeed">0.0</span> km/h</dd>
+          </div>
+          <div class="walk-stat">
+            <dt>身體朝向</dt>
+            <dd id="walkFacing">—</dd>
+          </div>
+          <div class="walk-stat">
+            <dt>偵測狀態</dt>
+            <dd id="walkDetectState">未開啟</dd>
+          </div>
+        </dl>
+        <div class="walk-control-btns">
+          <button type="button" id="btnWalkCameraStart" class="btn primary walk-btn-lg">開啟攝影機</button>
+          <button type="button" id="btnWalkCameraStop" class="btn walk-btn-lg">停止</button>
+          <button type="button" id="btnWalkReset" class="btn walk-btn-lg">歸零</button>
+        </div>
+        <p id="walkStatus" class="walk-status" aria-live="polite">尚未開啟攝影機</p>
+        <div class="walk-sensitivity-row">
+          <label for="walkSensitivity">抬腳靈敏度（門檻 <span id="walkSensitivityVal">4</span>%）</label>
+          <input type="range" id="walkSensitivity" min="2" max="8" step="0.5" value="4" />
+          <button type="button" id="btnWalkSensitivityReset" class="btn ghost">恢復預設</button>
+        </div>
       </section>
       <section id="cameraRecordsPanel" class="records-panel hidden" aria-label="攝影機紀錄">
         <div class="records-panel-head">
@@ -245,8 +287,8 @@
     衛星圖資來源 Esri — World Imagery（僅限<strong>非商業</strong>使用須保留標示）。地名標籤：Esri Reference。
   </footer>
 
-  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js?v=20270102-22"></script>
-  <script src="https://unpkg.com/maplibre-gl@4/dist/maplibre-gl.js?v=20270102-22"></script>
-  <script type="module" src="app.js?v=20270102-22"></script>
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js?v=20270102-23"></script>
+  <script src="https://unpkg.com/maplibre-gl@4/dist/maplibre-gl.js?v=20270102-23"></script>
+  <script type="module" src="app.js?v=20270102-23"></script>
 </body>
 </html>

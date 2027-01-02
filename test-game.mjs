@@ -146,6 +146,17 @@ import {
   MAPILLARY_SEARCH_RADIUS_TRAIL_STEPS_M,
   isUsableTrailImage,
   filterUsableMapillaryImages,
+  createWalkStepDetector,
+  classifyBodyFacing,
+  walkCadenceSpm,
+  walkEstimateSpeedKmh,
+  walkAnalyzeLegLift,
+  WALK_DEFAULT_LIFT_PCT,
+  WALK_STRIDE_M,
+  WALK_STEP_REFRACTORY_MS,
+  WALK_SENSITIVITY_STORAGE_KEY,
+  POSE_L_ANKLE,
+  POSE_R_ANKLE,
 } from './game.js';
 
 let failed = 0;
@@ -1051,8 +1062,14 @@ assert(
   'Asakusa 結構化 Nominatim 參數',
 );
 
-assert(appJsSource.includes('國道標記版（1/2）'), 'app.js 含新版本標記');
-assert(appJsSource.includes("ASSET_V = '20270102-22'"), 'app.js ASSET_V 20270102-22');
+assert(appJsSource.includes('走路測試版（1/2）'), 'app.js 含新版本標記');
+assert(appJsSource.includes("ASSET_V = '20270102-23'"), 'app.js ASSET_V 20270102-23');
+assert(appJsSource.includes('btnWalkTestOpen') && appJsSource.includes('startWalkTestCamera'), 'app.js 走路測試');
+assert(
+  appJsSource.includes('WALK_SENSITIVITY_STORAGE_KEY') &&
+    appJsSource.includes('loadWalkSensitivityFromStorage'),
+  'app.js 走路靈敏度 key',
+);
 assert(appJsSource.includes('parseFreewayCctvXml') && appJsSource.includes('mergeTrafficCams'), 'app.js 國道 XML 解析與合併');
 assert(
   appJsSource.includes('FREEWAY_CCTV_XML_URL') && appJsSource.includes('fetchFreewayCctvList'),
@@ -1087,8 +1104,11 @@ assert(
   appJsSource.includes('TRAIL_SPEED_STORAGE_KEY') || appJsSource.includes(TRAIL_SPEED_STORAGE_KEY),
   'app.js trail speed key',
 );
-assert(indexHtml.includes('國道標記版（1/2）'), 'index.html 含版本標記');
-assert(indexHtml.includes('20270102-22'), 'index.html 靜態資源 v=20270102-22');
+assert(indexHtml.includes('走路測試版（1/2）'), 'index.html 含版本標記');
+assert(indexHtml.includes('20270102-23'), 'index.html 靜態資源 v=20270102-23');
+assert(indexHtml.includes('id="walkTestPanel"'), 'index 走路測試面板');
+assert(indexHtml.includes('id="btnWalkCameraStart"'), 'index 走路開啟攝影機');
+assert(indexHtml.includes('id="walkSensitivity"'), 'index 走路靈敏度');
 assert(indexHtml.includes('id="trafficCamLiveAttrib"'), 'index 路況出處可更新');
 assert(indexHtml.includes('id="btnTrailRecordsOpen"'), 'index 步道紀錄按鈕');
 assert(indexHtml.includes('id="btnCameraRecordsOpen"'), 'index 攝影機紀錄按鈕');
@@ -1657,6 +1677,113 @@ const camFreewayNorm = normalizeCameraRecordEntry({
   source: 'freeway',
 });
 assert(camFreewayNorm && camFreewayNorm.source === 'freeway', 'camera record source freeway');
+
+function synthWalkPoseBase() {
+  const lm = Array.from({ length: 33 }, () => ({ x: 0.5, y: 0.5, z: 0, visibility: 1 }));
+  lm[11] = { x: 0.42, y: 0.32, z: 0, visibility: 1 };
+  lm[12] = { x: 0.58, y: 0.32, z: 0, visibility: 1 };
+  lm[0] = { x: 0.5, y: 0.24, z: 0, visibility: 1 };
+  lm[23] = { x: 0.44, y: 0.52, z: 0, visibility: 1 };
+  lm[24] = { x: 0.56, y: 0.52, z: 0, visibility: 1 };
+  lm[25] = { x: 0.44, y: 0.68, z: 0, visibility: 1 };
+  lm[26] = { x: 0.56, y: 0.68, z: 0, visibility: 1 };
+  lm[POSE_L_ANKLE] = { x: 0.44, y: 0.82, z: 0, visibility: 1 };
+  lm[POSE_R_ANKLE] = { x: 0.56, y: 0.82, z: 0, visibility: 1 };
+  return lm;
+}
+
+/** @param {'L'|'R'} lifted @param {number} liftY */
+function synthWalkMarchFrame(tMs, lifted, liftY = 0.09) {
+  const lm = synthWalkPoseBase();
+  if (lifted === 'L') {
+    lm[POSE_L_ANKLE].y -= liftY;
+    lm[25].y -= liftY * 0.55;
+  } else {
+    lm[POSE_R_ANKLE].y -= liftY;
+    lm[26].y -= liftY * 0.55;
+  }
+  return { tMs, landmarks: lm };
+}
+
+function feedMarchSequence(detector, steps, spm, liftY = 0.09) {
+  const interval = 60000 / spm;
+  let counted = 0;
+  for (let i = 0; i < steps; i += 1) {
+    const baseT = i * interval;
+    const side = i % 2 === 0 ? 'L' : 'R';
+    for (let f = 0; f < 4; f += 1) {
+      const evt = detector.pushFrame(synthWalkMarchFrame(baseT + f * 30, side, liftY));
+      if (evt) counted += 1;
+    }
+    for (let f = 0; f < 5; f += 1) {
+      detector.pushFrame({ tMs: baseT + 140 + f * 35, landmarks: synthWalkPoseBase() });
+    }
+  }
+  return counted;
+}
+
+const marchDet = createWalkStepDetector({ liftThreshold: WALK_DEFAULT_LIFT_PCT });
+const targetSteps = 10;
+const marchCounted = feedMarchSequence(marchDet, targetSteps, 100);
+assert(
+  Math.abs(marchDet.stats(targetSteps * 600).steps - targetSteps) <= 1 &&
+    Math.abs(marchCounted - targetSteps) <= 1,
+  '合成原地踏步計步誤差 ≤1',
+);
+
+const idleDet = createWalkStepDetector({ liftThreshold: WALK_DEFAULT_LIFT_PCT });
+for (let t = 0; t < 5000; t += 50) {
+  const lm = synthWalkPoseBase();
+  lm[POSE_L_ANKLE].y += (Math.sin(t / 200) * 0.002);
+  lm[POSE_R_ANKLE].y += (Math.cos(t / 180) * 0.002);
+  idleDet.pushFrame({ tMs: t, landmarks: lm });
+}
+assert(idleDet.stats(5000).steps === 0, '站立小抖動 0 步');
+
+const sameSideDet = createWalkStepDetector({ liftThreshold: WALK_DEFAULT_LIFT_PCT });
+let sameBurst = 0;
+for (let f = 0; f < 12; f += 1) {
+  const evt = sameSideDet.pushFrame(synthWalkMarchFrame(100 + f * 20, 'L'));
+  if (evt) sameBurst += 1;
+}
+assert(sameBurst === 1, '同側連抬不重複計');
+
+const fastDet = createWalkStepDetector({ liftThreshold: WALK_DEFAULT_LIFT_PCT });
+fastDet.pushFrame(synthWalkMarchFrame(0, 'L'));
+const fastSecond = fastDet.pushFrame(synthWalkMarchFrame(WALK_STEP_REFRACTORY_MS - 40, 'R'));
+assert(!fastSecond, '步伐間隔過短不重複計');
+fastDet.pushFrame({ tMs: 200, landmarks: synthWalkPoseBase() });
+const okSecond = fastDet.pushFrame(synthWalkMarchFrame(320, 'R'));
+assert(okSecond && fastDet.stats(400).steps === 2, '間隔足夠時可計第二步');
+
+const cadTimes = [0, 600, 1200, 1800];
+const cad = walkCadenceSpm(cadTimes, 2000);
+assert(Math.abs(cad - 100) < 2, '步頻換算約 100 步/分');
+const speed = walkEstimateSpeedKmh(cad);
+const expectSpeed = (cad / 60) * WALK_STRIDE_M * 3.6;
+assert(Math.abs(speed - expectSpeed) < 0.05, '估計速度換算');
+assert(walkCadenceSpm(cadTimes, 5000) === 0, '久無步伐步頻歸 0');
+
+const frontLm = synthWalkPoseBase();
+assert(classifyBodyFacing(frontLm).label === '面向鏡頭', '朝向：正面');
+const leftLm = synthWalkPoseBase();
+leftLm[0].x = 0.4;
+leftLm[12].z = 0.1;
+leftLm[11].z = -0.05;
+assert(classifyBodyFacing(leftLm).label === '向左轉', '朝向：向左');
+const rightLm = synthWalkPoseBase();
+rightLm[0].x = 0.6;
+rightLm[12].z = -0.08;
+rightLm[11].z = 0.06;
+assert(classifyBodyFacing(rightLm).label === '向右轉', '朝向：向右');
+
+const highThrDet = createWalkStepDetector({ liftThreshold: 8 });
+feedMarchSequence(highThrDet, 6, 100, 0.014);
+const lowThrDet = createWalkStepDetector({ liftThreshold: 2 });
+feedMarchSequence(lowThrDet, 6, 100, 0.014);
+assert(highThrDet.stats(4000).steps < lowThrDet.stats(4000).steps, '高門檻較不易計步、低門檻較靈敏');
+
+assert(WALK_SENSITIVITY_STORAGE_KEY === 'monster-walk-sensitivity-v1', '走路靈敏度 storage key');
 
 if (failed) {
   console.error(`\n${failed} 項測試失敗`);

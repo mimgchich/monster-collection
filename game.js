@@ -3344,3 +3344,233 @@ export function formatCameraRecordCoordsLine(entry) {
       : '';
   return coords ? `${label} · ${coords}` : label;
 }
+
+// --- 走路測試（原地踏步計步）---
+
+export const WALK_SENSITIVITY_STORAGE_KEY = 'monster-walk-sensitivity-v1';
+export const WALK_DEFAULT_LIFT_PCT = 4;
+export const WALK_STRIDE_M = 0.65;
+export const WALK_STEP_REFRACTORY_MS = 280;
+export const WALK_CADENCE_IDLE_MS = 2500;
+export const WALK_CADENCE_MAX_STEPS = 8;
+
+/** MediaPipe Pose 索引（與 tasks-vision 一致） */
+export const POSE_NOSE = 0;
+export const POSE_L_SHOULDER = 11;
+export const POSE_R_SHOULDER = 12;
+export const POSE_L_HIP = 23;
+export const POSE_R_HIP = 24;
+export const POSE_L_KNEE = 25;
+export const POSE_R_KNEE = 26;
+export const POSE_L_ANKLE = 27;
+export const POSE_R_ANKLE = 28;
+
+const WALK_RELEASE_FACTOR = 0.55;
+const WALK_MIN_TORSO = 0.04;
+
+/**
+ * @param {Array<{x:number,y:number,z?:number,visibility?:number}>|null|undefined} landmarks
+ * @returns {number}
+ */
+export function walkTorsoLengthNorm(landmarks) {
+  if (!landmarks || landmarks.length < 29) return WALK_MIN_TORSO;
+  const ls = landmarks[POSE_L_SHOULDER];
+  const rs = landmarks[POSE_R_SHOULDER];
+  const lh = landmarks[POSE_L_HIP];
+  const rh = landmarks[POSE_R_HIP];
+  if (!ls || !rs || !lh || !rh) return WALK_MIN_TORSO;
+  const sx = (ls.x + rs.x) / 2;
+  const sy = (ls.y + rs.y) / 2;
+  const hx = (lh.x + rh.x) / 2;
+  const hy = (lh.y + rh.y) / 2;
+  return Math.max(WALK_MIN_TORSO, Math.hypot(sx - hx, sy - hy));
+}
+
+/**
+ * @param {Array<{x:number,y:number,visibility?:number}>} landmarks
+ * @returns {{normLiftPct:number, liftedSide:'L'|'R'|null, ankleUsable:boolean}}
+ */
+export function walkAnalyzeLegLift(landmarks) {
+  if (!landmarks || landmarks.length < 29) {
+    return { normLiftPct: 0, liftedSide: null, ankleUsable: false };
+  }
+  const la = landmarks[POSE_L_ANKLE];
+  const ra = landmarks[POSE_R_ANKLE];
+  const lk = landmarks[POSE_L_KNEE];
+  const rk = landmarks[POSE_R_KNEE];
+  const torso = walkTorsoLengthNorm(landmarks);
+  const ankleVisMin = 0.35;
+  const ankleOk =
+    (la?.visibility ?? 1) >= ankleVisMin && (ra?.visibility ?? 1) >= ankleVisMin;
+  let yL = la?.y;
+  let yR = ra?.y;
+  if (!ankleOk && lk && rk) {
+    yL = lk.y;
+    yR = rk.y;
+  }
+  if (yL == null || yR == null) {
+    return { normLiftPct: 0, liftedSide: null, ankleUsable: ankleOk };
+  }
+  const diff = yR - yL;
+  const normLiftPct = (Math.abs(diff) / torso) * 100;
+  let liftedSide = null;
+  if (normLiftPct > 0.5) {
+    liftedSide = diff > 0 ? 'L' : 'R';
+  }
+  return { normLiftPct, liftedSide, ankleUsable: ankleOk };
+}
+
+/**
+ * @param {number[]} stepTimesMs 升序時間戳
+ * @param {number} tMs 現在
+ * @returns {number} 步/分；久無步伐則 0
+ */
+export function walkCadenceSpm(stepTimesMs, tMs) {
+  const times = Array.isArray(stepTimesMs) ? stepTimesMs : [];
+  if (!times.length) return 0;
+  const last = times[times.length - 1];
+  if (tMs - last > WALK_CADENCE_IDLE_MS) return 0;
+  if (times.length === 1) {
+    const age = tMs - times[0];
+    if (age <= 0) return 0;
+    return Math.min(240, (60000 / age));
+  }
+  const use = times.slice(-WALK_CADENCE_MAX_STEPS);
+  const span = use[use.length - 1] - use[0];
+  if (span <= 0) return 0;
+  return ((use.length - 1) / span) * 60000;
+}
+
+/**
+ * @param {number} cadenceSpm
+ * @returns {number}
+ */
+export function walkEstimateSpeedKmh(cadenceSpm) {
+  if (!Number.isFinite(cadenceSpm) || cadenceSpm <= 0) return 0;
+  return (cadenceSpm / 60) * WALK_STRIDE_M * 3.6;
+}
+
+/**
+ * 身體朝向（合成測試以圖像座標定義；前鏡頭 UI 鏡像顯示時，標籤對應「照鏡子」感受）。
+ * @param {Array<{x:number,y:number,z?:number,visibility?:number}>|null|undefined} landmarks
+ * @returns {{label:string, angleDeg:number}}
+ */
+export function classifyBodyFacing(landmarks) {
+  if (!landmarks || landmarks.length < 29) {
+    return { label: '面向鏡頭', angleDeg: 0 };
+  }
+  const ls = landmarks[POSE_L_SHOULDER];
+  const rs = landmarks[POSE_R_SHOULDER];
+  const nose = landmarks[POSE_NOSE];
+  if (!ls || !rs || !nose) return { label: '面向鏡頭', angleDeg: 0 };
+
+  const torso = walkTorsoLengthNorm(landmarks);
+  const shoulderWidth = Math.abs(rs.x - ls.x);
+  const widthRatio = shoulderWidth / torso;
+  const midSx = (ls.x + rs.x) / 2;
+  const midSy = (ls.y + rs.y) / 2;
+  const noseOffsetX = (nose.x - midSx) / Math.max(shoulderWidth, 0.02);
+  const zDiff = (rs.z ?? 0) - (ls.z ?? 0);
+
+  if (widthRatio < 0.42) {
+    return { label: '側身', angleDeg: 90 };
+  }
+
+  let score = 0;
+  score += noseOffsetX * 1.4;
+  score += zDiff * 2.2;
+
+  if (Math.abs(score) < 0.22) {
+    return { label: '面向鏡頭', angleDeg: 0 };
+  }
+  if (score > 0) {
+    return { label: '向右轉', angleDeg: 28 };
+  }
+  return { label: '向左轉', angleDeg: -28 };
+}
+
+/**
+ * @param {{liftThreshold?: number}} [opts] liftThreshold 為抬腳門檻（%，越小越靈敏）
+ */
+export function createWalkStepDetector(opts = {}) {
+  let liftThreshold = Number(opts.liftThreshold);
+  if (!Number.isFinite(liftThreshold)) liftThreshold = WALK_DEFAULT_LIFT_PCT;
+
+  /** @type {'L'|'R'|null} */
+  let lastStepSide = null;
+  let lastStepTimeMs = -Infinity;
+  let armed = true;
+  /** @type {number[]} */
+  let stepTimes = [];
+  let steps = 0;
+  /** @type {{label:string, angleDeg:number}} */
+  let lastFacing = { label: '面向鏡頭', angleDeg: 0 };
+
+  /**
+   * @param {{tMs:number, landmarks:Array<{x:number,y:number,z?:number,visibility?:number}>}} frame
+   * @returns {{type:'step', side:'L'|'R', index:number, tMs:number}|null}
+   */
+  function pushFrame(frame) {
+    const tMs = frame.tMs;
+    const landmarks = frame.landmarks;
+    lastFacing = classifyBodyFacing(landmarks);
+
+    const { normLiftPct, liftedSide, ankleUsable } = walkAnalyzeLegLift(landmarks);
+    if (!ankleUsable && normLiftPct < liftThreshold * 0.8) {
+      return null;
+    }
+
+    const releaseThr = liftThreshold * WALK_RELEASE_FACTOR;
+    if (normLiftPct < releaseThr) {
+      armed = true;
+      return null;
+    }
+
+    if (!armed || !liftedSide) return null;
+    if (liftedSide === lastStepSide) return null;
+    if (tMs - lastStepTimeMs < WALK_STEP_REFRACTORY_MS) return null;
+    if (normLiftPct < liftThreshold) return null;
+
+    armed = false;
+    lastStepSide = liftedSide;
+    lastStepTimeMs = tMs;
+    steps += 1;
+    stepTimes.push(tMs);
+    if (stepTimes.length > WALK_CADENCE_MAX_STEPS) {
+      stepTimes = stepTimes.slice(-WALK_CADENCE_MAX_STEPS);
+    }
+
+    return { type: 'step', side: liftedSide, index: steps, tMs };
+  }
+
+  function reset() {
+    lastStepSide = null;
+    lastStepTimeMs = -Infinity;
+    armed = true;
+    stepTimes = [];
+    steps = 0;
+    lastFacing = { label: '面向鏡頭', angleDeg: 0 };
+  }
+
+  /** @param {number} v */
+  function setLiftThreshold(v) {
+    const n = Number(v);
+    if (Number.isFinite(n)) liftThreshold = n;
+  }
+
+  /**
+   * @param {number} tMs
+   * @returns {{steps:number, cadenceSpm:number, speedKmh:number, facing:{label:string, angleDeg:number}}}
+   */
+  function stats(tMs) {
+    const cadenceSpm = walkCadenceSpm(stepTimes, tMs);
+    return {
+      steps,
+      cadenceSpm,
+      speedKmh: walkEstimateSpeedKmh(cadenceSpm),
+      facing: lastFacing,
+    };
+  }
+
+  return { pushFrame, reset, setLiftThreshold, stats };
+}
