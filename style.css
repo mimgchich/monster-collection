@@ -520,6 +520,49 @@ h1, h2 {
   background: rgba(30, 41, 59, 0.95);
 }
 
+.traffic-cam-nearest-row {
+  display: flex;
+  gap: 4px;
+  align-items: stretch;
+}
+
+.traffic-cam-nearest-row .traffic-cam-nearest-item {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.traffic-cam-record-item-btn {
+  flex: 0 0 44px;
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0;
+  font-size: 1rem;
+  line-height: 1;
+  border-radius: 8px;
+  border: 1px solid rgba(251, 191, 36, 0.45);
+  background: rgba(30, 41, 59, 0.92);
+  color: #fde68a;
+  touch-action: manipulation;
+  cursor: pointer;
+}
+
+.traffic-cam-record-item-btn:active {
+  background: rgba(51, 65, 85, 0.95);
+}
+
+.traffic-cam-live-head-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+  justify-content: flex-end;
+}
+
+.traffic-cam-record-save {
+  min-height: 44px;
+  touch-action: manipulation;
+}
+
 .traffic-cam-live-panel {
   flex: 1 1 100%;
   display: flex;
@@ -763,6 +806,146 @@ h1, h2 {
 .route-plan-btn,
 .route-ctrl-btn {
   min-height: 44px;
+}
+
+.btn-records-toggle {
+  min-height: 44px;
+  touch-action: manipulation;
+}
+
+.records-panel {
+  margin: 8px 12px 0;
+  padding: 10px;
+  padding-bottom: max(10px, env(safe-area-inset-bottom, 0px));
+  background: var(--surface);
+  border-radius: 12px;
+  border: 1px solid rgba(148, 163, 184, 0.25);
+}
+
+.records-panel.hidden {
+  display: none;
+}
+
+.records-panel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.records-panel-title {
+  margin: 0;
+  font-size: 1rem;
+  font-weight: 700;
+}
+
+.records-panel-close {
+  min-height: 44px;
+  min-width: 44px;
+  touch-action: manipulation;
+}
+
+.records-panel-hint,
+.records-empty {
+  font-size: 0.78rem;
+  color: #94a3b8;
+  line-height: 1.35;
+  margin: 0 0 8px;
+}
+
+.records-name-input {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 10px;
+  border-radius: 8px;
+  border: 1px solid #334155;
+  background: #0f172a;
+  color: var(--text);
+  margin-bottom: 8px;
+  font-size: 0.9rem;
+}
+
+.records-save-btn {
+  width: 100%;
+  margin-bottom: 6px;
+  min-height: 44px;
+  touch-action: manipulation;
+}
+
+.records-status {
+  display: block;
+  min-height: 1.2em;
+  margin-bottom: 6px;
+}
+
+.records-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: min(40vh, 320px);
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+.records-list:not(:empty) + .records-empty {
+  display: none;
+}
+
+.record-item {
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: rgba(15, 23, 42, 0.65);
+  border: 1px solid #334155;
+}
+
+.record-item-main {
+  display: block;
+  width: 100%;
+  padding: 6px 0 8px;
+  text-align: left;
+  background: none;
+  border: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+.record-item-title {
+  font-weight: 700;
+  font-size: 0.9rem;
+  margin: 0 0 4px;
+}
+
+.record-item-meta {
+  margin: 0;
+  font-size: 0.78rem;
+  color: #94a3b8;
+  line-height: 1.35;
+}
+
+.record-item-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.record-item-actions .btn {
+  flex: 1 1 auto;
+  min-height: 44px;
+  min-width: calc(50% - 6px);
+  touch-action: manipulation;
+  font-size: 0.82rem;
+  padding-left: 8px;
+  padding-right: 8px;
+}
+
+.record-item-actions .btn-record-delete {
+  flex: 1 1 100%;
 }
 
 @media (max-width: 420px) {

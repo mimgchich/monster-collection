@@ -4,18 +4,18 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
   <meta name="theme-color" content="#0f172a" />
-  <meta name="game-version" content="路況標記修復版（1/2）" />
+  <meta name="game-version" content="紀錄版（1/2）" />
   <title>怪獸收集・衛星街道版</title>
-  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css?v=20270102-19" />
-  <link rel="stylesheet" href="https://unpkg.com/maplibre-gl@4/dist/maplibre-gl.css?v=20270102-19" />
-  <link rel="stylesheet" href="style.css?v=20270102-19" />
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css?v=20270102-20" />
+  <link rel="stylesheet" href="https://unpkg.com/maplibre-gl@4/dist/maplibre-gl.css?v=20270102-20" />
+  <link rel="stylesheet" href="style.css?v=20270102-20" />
 </head>
 <body>
   <div id="app">
     <header class="top-bar">
       <div class="brand">
         <h1>怪獸收集</h1>
-        <span class="version-tag" id="versionTag">路況標記修復版（1/2）</span>
+        <span class="version-tag" id="versionTag">紀錄版（1/2）</span>
       </div>
       <div class="top-actions">
         <button type="button" id="btnCheckUpdate" class="btn ghost">檢查更新</button>
@@ -46,6 +46,7 @@
       </div>
       <div class="map-overlay map-tools">
         <button type="button" id="btnRouteOpen" class="btn">🛣 路線</button>
+        <button type="button" id="btnTrailRecordsOpen" class="btn btn-records-toggle">📌 步道紀錄</button>
         <button type="button" id="btnGps" class="btn">用我的位置</button>
         <span class="inline-status" id="gpsStatus"></span>
         <button type="button" id="btnMapStyle" class="btn">街道圖</button>
@@ -53,6 +54,7 @@
         <button type="button" id="btnFullscreen" class="btn">全螢幕</button>
         <button type="button" id="btnStreetView" class="btn btn-street-toggle" aria-pressed="false">🚶 街景逛街</button>
         <button type="button" id="btnTrafficCams" class="btn btn-traffic-cam-toggle" aria-pressed="false">📹 即時路況</button>
+        <button type="button" id="btnCameraRecordsOpen" class="btn btn-records-toggle">📹 攝影機紀錄</button>
         <span class="inline-status traffic-cam-status" id="trafficCamStatus" aria-live="polite"></span>
         <div id="trafficCamNearestPanel" class="traffic-cam-nearest-panel hidden" aria-label="最近路況鏡頭">
           <button type="button" id="btnTrafficCamJumpNearest" class="btn traffic-cam-jump-nearest">🎯 跳到最近鏡頭</button>
@@ -60,7 +62,10 @@
           <div id="trafficCamLivePanel" class="traffic-cam-live-panel hidden" aria-label="路況即時影像">
             <div class="traffic-cam-live-head">
               <h3 id="trafficCamLiveTitle" class="traffic-cam-live-title"></h3>
-              <button type="button" id="btnTrafficCamLiveClose" class="btn ghost traffic-cam-live-close">✕ 關閉影像</button>
+              <div class="traffic-cam-live-head-actions">
+                <button type="button" id="btnTrafficCamRecordSave" class="btn traffic-cam-record-save">📌 記錄這支</button>
+                <button type="button" id="btnTrafficCamLiveClose" class="btn ghost traffic-cam-live-close">✕ 關閉影像</button>
+              </div>
             </div>
             <div class="traffic-cam-live-media">
               <img id="trafficCamLiveImg" class="traffic-cam-live-img" width="640" height="360" alt="即時路況影像" />
@@ -73,6 +78,19 @@
           </div>
         </div>
       </div>
+      <section id="trailRecordsPanel" class="records-panel hidden" aria-label="步道紀錄">
+        <div class="records-panel-head">
+          <h3 class="records-panel-title">📌 步道紀錄</h3>
+          <button type="button" id="btnTrailRecordsClose" class="btn ghost records-panel-close">關閉</button>
+        </div>
+        <p class="records-panel-hint">儲存目前路線表單的起訖與交通方式，下次可一鍵填入或直接開始。</p>
+        <label class="sr-only" for="trailRecordName">紀錄名稱</label>
+        <input type="text" id="trailRecordName" class="records-name-input" placeholder="自訂名稱（選填，留空自動命名）" enterkeyhint="done" />
+        <button type="button" id="btnTrailRecordSave" class="btn primary records-save-btn">儲存目前步道</button>
+        <p class="inline-status records-status" id="trailRecordStatus" aria-live="polite"></p>
+        <ul id="trailRecordList" class="records-list" role="list"></ul>
+        <p id="trailRecordEmpty" class="records-empty">尚無紀錄。先開啟「🛣 路線」填好起訖點，再按上方「儲存目前步道」。</p>
+      </section>
       <section id="routePanel" class="route-panel hidden" aria-label="路線規劃">
         <input type="search" id="routeStart" placeholder="起點：地址/地標，或留空用目前位置" enterkeyhint="search" />
         <label class="route-current-row">
@@ -90,6 +108,16 @@
         <p class="route-hint" id="routeHint">飛機：輸入機場或城市，如桃園機場 → 東京</p>
         <button type="button" id="routePlan" class="btn primary route-plan-btn">規劃路線</button>
         <p class="inline-status" id="routeStatus" aria-live="polite"></p>
+      </section>
+      <section id="cameraRecordsPanel" class="records-panel hidden" aria-label="攝影機紀錄">
+        <div class="records-panel-head">
+          <h3 class="records-panel-title">📹 攝影機紀錄</h3>
+          <button type="button" id="btnCameraRecordsClose" class="btn ghost records-panel-close">關閉</button>
+        </div>
+        <p class="records-panel-hint">在路況即時影像面板按「📌 記錄這支」，或最近鏡頭清單旁的 📌 按鈕。</p>
+        <p class="inline-status records-status" id="cameraRecordStatus" aria-live="polite"></p>
+        <ul id="cameraRecordList" class="records-list" role="list"></ul>
+        <p id="cameraRecordEmpty" class="records-empty">尚無收藏。開啟「📹 即時路況」選一支鏡頭，再按「記錄這支」。</p>
       </section>
       <div id="routeControls" class="route-controls hidden" aria-label="沿路線移動">
         <p id="routeProgress" class="route-progress"></p>
@@ -217,8 +245,8 @@
     衛星圖資來源 Esri — World Imagery（僅限<strong>非商業</strong>使用須保留標示）。地名標籤：Esri Reference。
   </footer>
 
-  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js?v=20270102-19"></script>
-  <script src="https://unpkg.com/maplibre-gl@4/dist/maplibre-gl.js?v=20270102-19"></script>
-  <script type="module" src="app.js?v=20270102-19"></script>
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js?v=20270102-20"></script>
+  <script src="https://unpkg.com/maplibre-gl@4/dist/maplibre-gl.js?v=20270102-20"></script>
+  <script type="module" src="app.js?v=20270102-20"></script>
 </body>
 </html>

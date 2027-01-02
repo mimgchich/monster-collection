@@ -2782,3 +2782,225 @@ export function movementRouteDirectionFromKeys(keys) {
   if (dir < 0) return -1;
   return 0;
 }
+
+export const TRAIL_RECORDS_STORAGE_KEY = 'monster-trail-records-v1';
+export const CAMERA_RECORDS_STORAGE_KEY = 'monster-camera-records-v1';
+export const TRAIL_RECORDS_MAX = 50;
+export const CAMERA_RECORDS_MAX = 50;
+export const TRAIL_RECORD_NAME_MAX_LEN = 48;
+
+/**
+ * @param {string|null|undefined} raw localStorage 字串
+ * @returns {unknown[]}
+ */
+export function parseRecordsJson(raw) {
+  if (raw == null || raw === '') return [];
+  try {
+    const data = JSON.parse(raw);
+    return Array.isArray(data) ? data : [];
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * @param {unknown} v
+ * @returns {string}
+ */
+export function normalizeRecordText(v) {
+  return String(v ?? '').trim();
+}
+
+/**
+ * @param {string} profile
+ * @returns {string}
+ */
+export function routeProfileModeLabel(profile) {
+  switch (normalizeRecordText(profile)) {
+    case 'driving':
+      return '開車';
+    case 'flight':
+      return '✈ 飛機';
+    case 'trail':
+      return '🥾 步道';
+    case 'foot':
+    default:
+      return '步行';
+  }
+}
+
+/**
+ * @typedef {Object} TrailRecordDraft
+ * @property {string} [start]
+ * @property {string} [end]
+ * @property {boolean} [startCurrent]
+ * @property {string} [profile]
+ * @property {string} [name]
+ */
+
+/**
+ * @param {TrailRecordDraft} draft
+ * @returns {{ ok: boolean, message: string }}
+ */
+export function validateTrailRecordDraft(draft) {
+  const end = normalizeRecordText(draft?.end);
+  if (!end) return { ok: false, message: '請填寫終點後再儲存。' };
+  const startCurrent = Boolean(draft?.startCurrent);
+  const start = normalizeRecordText(draft?.start);
+  if (!startCurrent && !start) {
+    return { ok: false, message: '請填寫起點，或勾選「起點用目前位置」。' };
+  }
+  return { ok: true, message: '' };
+}
+
+/**
+ * @param {TrailRecordDraft} draft
+ * @param {number} [maxLen]
+ * @returns {string}
+ */
+export function autoTrailRecordName(draft, maxLen = TRAIL_RECORD_NAME_MAX_LEN) {
+  const startCurrent = Boolean(draft?.startCurrent);
+  const start = startCurrent ? '目前位置' : normalizeRecordText(draft?.start) || '起點';
+  const end = normalizeRecordText(draft?.end) || '終點';
+  let name = `${start} → ${end}`;
+  if (name.length > maxLen) name = `${name.slice(0, Math.max(1, maxLen - 1))}…`;
+  return name;
+}
+
+/**
+ * @param {TrailRecordDraft} entry
+ * @returns {string}
+ */
+export function trailRecordDedupeKey(entry) {
+  const startCurrent = Boolean(entry?.startCurrent);
+  const start = startCurrent ? '' : normalizeRecordText(entry?.start);
+  const end = normalizeRecordText(entry?.end);
+  const profile = normalizeRecordText(entry?.profile) || 'foot';
+  return `${startCurrent ? '1' : '0'}|${start}|${end}|${profile}`;
+}
+
+/**
+ * @param {unknown[]} records
+ * @param {TrailRecordDraft & { savedAt?: number }} entry
+ * @param {number} [max]
+ * @returns {Object[]}
+ */
+export function upsertTrailRecord(records, entry, max = TRAIL_RECORDS_MAX) {
+  const key = trailRecordDedupeKey(entry);
+  const list = Array.isArray(records) ? records.filter((r) => trailRecordDedupeKey(r) !== key) : [];
+  const normalized = {
+    start: normalizeRecordText(entry.start),
+    end: normalizeRecordText(entry.end),
+    profile: normalizeRecordText(entry.profile) || 'foot',
+    startCurrent: Boolean(entry.startCurrent),
+    name: normalizeRecordText(entry.name) || autoTrailRecordName(entry),
+    savedAt: Number.isFinite(entry.savedAt) ? entry.savedAt : Date.now(),
+  };
+  list.unshift(normalized);
+  return list.slice(0, max);
+}
+
+/**
+ * @param {unknown[]} records
+ * @param {number} index
+ * @returns {Object[]}
+ */
+export function removeTrailRecordAt(records, index) {
+  const list = Array.isArray(records) ? [...records] : [];
+  if (index < 0 || index >= list.length) return list;
+  list.splice(index, 1);
+  return list;
+}
+
+/**
+ * @param {unknown} raw
+ * @returns {Object|null}
+ */
+export function normalizeCameraRecordEntry(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const id = normalizeRecordText(/** @type {{ id?: string }} */ (raw).id);
+  const lat = Number(/** @type {{ lat?: number }} */ (raw).lat);
+  const lon = Number(/** @type {{ lon?: number }} */ (raw).lon);
+  if (!Number.isFinite(lat) || !Number.isFinite(lon)) return null;
+  const stream = normalizeRecordText(/** @type {{ stream?: string }} */ (raw).stream);
+  const snapshot = normalizeRecordText(/** @type {{ snapshot?: string }} */ (raw).snapshot);
+  if (!id && !stream && !snapshot) return null;
+  const road = normalizeRecordText(/** @type {{ road?: string }} */ (raw).road);
+  const mile = normalizeRecordText(/** @type {{ mile?: string }} */ (raw).mile);
+  const desc = normalizeRecordText(/** @type {{ desc?: string }} */ (raw).desc);
+  const name =
+    normalizeRecordText(/** @type {{ name?: string }} */ (raw).name) ||
+    desc ||
+    trafficCamShortLabel({ road, mile, desc, id });
+  return {
+    id,
+    road,
+    mile,
+    desc,
+    lat,
+    lon,
+    stream,
+    snapshot,
+    name,
+    savedAt: Number.isFinite(/** @type {{ savedAt?: number }} */ (raw).savedAt)
+      ? /** @type {{ savedAt: number }} */ (raw).savedAt
+      : Date.now(),
+  };
+}
+
+/**
+ * @param {{ id?: string, lat: number, lon: number }} entry
+ * @returns {string}
+ */
+export function cameraRecordDedupeKey(entry) {
+  const id = normalizeRecordText(entry?.id);
+  if (id) return `id:${id}`;
+  const lat = Math.round(entry.lat * 1e5);
+  const lon = Math.round(entry.lon * 1e5);
+  return `coord:${lat},${lon}`;
+}
+
+/**
+ * @param {unknown[]} records
+ * @param {unknown} entry
+ * @param {number} [max]
+ * @returns {Object[]}
+ */
+export function upsertCameraRecord(records, entry, max = CAMERA_RECORDS_MAX) {
+  const norm = normalizeCameraRecordEntry(entry);
+  if (!norm) return (Array.isArray(records) ? records : []).map(normalizeCameraRecordEntry).filter(Boolean);
+  const key = cameraRecordDedupeKey(norm);
+  const list = (Array.isArray(records) ? records : [])
+    .map(normalizeCameraRecordEntry)
+    .filter(Boolean)
+    .filter((r) => cameraRecordDedupeKey(r) !== key);
+  list.unshift({ ...norm, savedAt: Date.now() });
+  return list.slice(0, max);
+}
+
+/**
+ * @param {unknown[]} records
+ * @param {number} index
+ * @returns {Object[]}
+ */
+export function removeCameraRecordAt(records, index) {
+  const list = Array.isArray(records) ? [...records] : [];
+  if (index < 0 || index >= list.length) return list;
+  list.splice(index, 1);
+  return list;
+}
+
+/**
+ * @param {{ lat: number, lon: number, road?: string, mile?: string }} entry
+ * @returns {string}
+ */
+export function formatCameraRecordCoordsLine(entry) {
+  const label = trafficCamShortLabel(entry);
+  const lat = Number(entry.lat);
+  const lon = Number(entry.lon);
+  const coords =
+    Number.isFinite(lat) && Number.isFinite(lon)
+      ? `${lat.toFixed(4)}, ${lon.toFixed(4)}`
+      : '';
+  return coords ? `${label} · ${coords}` : label;
+}

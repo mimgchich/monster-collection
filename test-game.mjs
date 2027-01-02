@@ -110,6 +110,22 @@ import {
   trafficCamClusterMarkerHtml,
   trafficCamMarkerRebuildReason,
   trafficCamMarkerPlanSnapshot,
+  TRAIL_RECORDS_STORAGE_KEY,
+  CAMERA_RECORDS_STORAGE_KEY,
+  TRAIL_RECORDS_MAX,
+  CAMERA_RECORDS_MAX,
+  parseRecordsJson,
+  validateTrailRecordDraft,
+  autoTrailRecordName,
+  trailRecordDedupeKey,
+  upsertTrailRecord,
+  removeTrailRecordAt,
+  routeProfileModeLabel,
+  normalizeCameraRecordEntry,
+  cameraRecordDedupeKey,
+  upsertCameraRecord,
+  removeCameraRecordAt,
+  formatCameraRecordCoordsLine,
   TRAIL_PHOTO_ALONG_BEHIND_M,
   TRAIL_PHOTO_ALONG_AHEAD_M,
   TRAIL_PHOTO_MAX_HEADING_DIFF_DEG,
@@ -1024,8 +1040,8 @@ assert(
   'Asakusa 結構化 Nominatim 參數',
 );
 
-assert(appJsSource.includes('路況標記修復版（1/2）'), 'app.js 含新版本標記');
-assert(appJsSource.includes("ASSET_V = '20270102-19'"), 'app.js ASSET_V 20270102-19');
+assert(appJsSource.includes('紀錄版（1/2）'), 'app.js 含新版本標記');
+assert(appJsSource.includes("ASSET_V = '20270102-20'"), 'app.js ASSET_V 20270102-20');
 assert(appJsSource.includes('pickTrailPhotoForRouteDistance'), 'app.js 步道沿路選圖');
 assert(appJsSource.includes('已暫停，照片停在目前位置'), 'app.js 暫停照片文案');
 assert(appJsSource.includes('matchedVariant'), 'app.js geocode 回傳 matchedVariant');
@@ -1051,8 +1067,13 @@ assert(
   appJsSource.includes('TRAIL_SPEED_STORAGE_KEY') || appJsSource.includes(TRAIL_SPEED_STORAGE_KEY),
   'app.js trail speed key',
 );
-assert(indexHtml.includes('路況標記修復版（1/2）'), 'index.html 含版本標記');
-assert(indexHtml.includes('20270102-19'), 'index.html 靜態資源 v=20270102-19');
+assert(indexHtml.includes('紀錄版（1/2）'), 'index.html 含版本標記');
+assert(indexHtml.includes('20270102-20'), 'index.html 靜態資源 v=20270102-20');
+assert(indexHtml.includes('id="btnTrailRecordsOpen"'), 'index 步道紀錄按鈕');
+assert(indexHtml.includes('id="btnCameraRecordsOpen"'), 'index 攝影機紀錄按鈕');
+assert(indexHtml.includes('id="btnTrafficCamRecordSave"'), 'index 記錄這支按鈕');
+assert(appJsSource.includes('TRAIL_RECORDS_STORAGE_KEY') && appJsSource.includes('onTrailRecordSave'), 'app trail records');
+assert(appJsSource.includes('CAMERA_RECORDS_STORAGE_KEY') && appJsSource.includes('saveCameraRecordFromCam'), 'app camera records');
 assert(indexHtml.includes('id="btnTrafficCams"'), 'index 含即時路況按鈕');
 assert(indexHtml.includes('id="trafficCamStatus"'), 'index 含路況狀態列');
 assert(indexHtml.includes('id="btnStreetTestTaipei101"'), 'index 台北101探測按鈕');
@@ -1433,6 +1454,49 @@ assert(
   appJsSource.includes('hideTrafficCamLivePanel'),
   'app.js 關閉路況影像面板',
 );
+
+assert(TRAIL_RECORDS_STORAGE_KEY === 'monster-trail-records-v1', 'trail storage key');
+assert(CAMERA_RECORDS_STORAGE_KEY === 'monster-camera-records-v1', 'camera storage key');
+assert(parseRecordsJson(null).length === 0 && parseRecordsJson('{x').length === 0, 'parseRecordsJson 損毀為空');
+assert(parseRecordsJson('[1,2]').length === 2 && parseRecordsJson('{"a":1}').length === 0, 'parseRecordsJson 僅陣列');
+assert(!validateTrailRecordDraft({ end: '' }).ok, 'trail 缺終點');
+assert(!validateTrailRecordDraft({ end: '終點', startCurrent: false, start: '' }).ok, 'trail 缺起點');
+assert(validateTrailRecordDraft({ end: '羅東', startCurrent: true }).ok, 'trail 目前位置 OK');
+assert(autoTrailRecordName({ start: '宜蘭', end: '羅東', startCurrent: false }).includes('宜蘭'), 'trail 自動命名');
+assert(routeProfileModeLabel('trail') === '🥾 步道', 'profile label trail');
+assert(trailRecordDedupeKey({ start: 'A', end: 'B', profile: 'foot', startCurrent: false }) === '0|A|B|foot', 'trail dedupe key');
+let trailList = upsertTrailRecord([], { start: 'A', end: 'B', profile: 'foot', name: '第一筆' });
+assert(trailList.length === 1 && trailList[0].name === '第一筆', 'trail upsert 新增');
+trailList = upsertTrailRecord(trailList, { start: 'A', end: 'B', profile: 'foot', name: '更新名' });
+assert(trailList.length === 1 && trailList[0].name === '更新名', 'trail dedupe 更新');
+for (let i = 0; i < TRAIL_RECORDS_MAX + 5; i += 1) {
+  trailList = upsertTrailRecord(trailList, { start: `s${i}`, end: `e${i}`, profile: 'foot' });
+}
+assert(trailList.length === TRAIL_RECORDS_MAX, 'trail cap');
+trailList = removeTrailRecordAt(trailList, 0);
+assert(trailList.length === TRAIL_RECORDS_MAX - 1, 'trail remove');
+const camNorm = normalizeCameraRecordEntry({
+  id: 'CCTV-test',
+  road: '台9線',
+  mile: '089K+900',
+  lat: 24.67842,
+  lon: 121.763637,
+  stream: 'https://cctv-ss02.thb.gov.tw:443/T9-089K+900',
+  snapshot: 'https://cctv-ss02.thb.gov.tw:443/T9-089K+900/snapshot',
+});
+assert(camNorm && camNorm.id === 'CCTV-test', 'camera normalize');
+assert(cameraRecordDedupeKey(camNorm).startsWith('id:'), 'camera dedupe id');
+let camList = upsertCameraRecord([], camNorm);
+camList = upsertCameraRecord(camList, { ...camNorm, name: '羅東台9' });
+assert(camList.length === 1 && camList[0].name.includes('羅東'), 'camera dedupe');
+for (let i = 0; i < CAMERA_RECORDS_MAX + 3; i += 1) {
+  camList = upsertCameraRecord(camList, { lat: 24.6 + i * 0.001, lon: 121.7, stream: `https://x/${i}`, snapshot: `https://x/${i}/s` });
+}
+assert(camList.length === CAMERA_RECORDS_MAX, 'camera cap');
+camList = removeCameraRecordAt(camList, 0);
+assert(camList.length === CAMERA_RECORDS_MAX - 1, 'camera remove');
+assert(formatCameraRecordCoordsLine(camNorm).includes('24.6784'), 'camera coords line');
+assert(styleCss.includes('records-panel') && styleCss.includes('min-height: 44px'), 'style 紀錄面板');
 
 if (failed) {
   console.error(`\n${failed} 項測試失敗`);

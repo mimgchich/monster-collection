@@ -88,13 +88,27 @@ import {
   trafficCamClusterMarkerHtml,
   trafficCamMarkerRebuildReason,
   trafficCamMarkerPlanSnapshot,
-} from './game.js?v=20270102-19';
+  TRAIL_RECORDS_STORAGE_KEY,
+  CAMERA_RECORDS_STORAGE_KEY,
+  TRAIL_RECORDS_MAX,
+  CAMERA_RECORDS_MAX,
+  parseRecordsJson,
+  validateTrailRecordDraft,
+  autoTrailRecordName,
+  upsertTrailRecord,
+  removeTrailRecordAt,
+  routeProfileModeLabel,
+  normalizeCameraRecordEntry,
+  upsertCameraRecord,
+  removeCameraRecordAt,
+  formatCameraRecordCoordsLine,
+} from './game.js?v=20270102-20';
 
 const STORAGE_KEY = 'monster-satellite-v1';
 const MAPILLARY_TOKEN_KEY = 'monster-mapillary-token';
 const MOVE_SPEED_KEY = 'monster-move-speed-multiplier';
-const ASSET_V = '20270102-19';
-const VERSION_LABEL = '路況標記修復版（1/2）';
+const ASSET_V = '20270102-20';
+const VERSION_LABEL = '紀錄版（1/2）';
 const TRAFFIC_CAM_MARKER_Z = 800;
 const TRAFFIC_CAM_DEFER_MAX_MS = 2500;
 const TRAFFIC_CAM_FLY_ZOOM_MIN = 15;
@@ -2319,6 +2333,9 @@ function renderTrafficCamNearestList() {
   list.replaceChildren();
   for (const entry of nearest) {
     const cam = entry.cam;
+    const row = document.createElement('div');
+    row.className = 'traffic-cam-nearest-row';
+    row.setAttribute('role', 'listitem');
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.className = 'traffic-cam-nearest-item';
@@ -2328,7 +2345,19 @@ function renderTrafficCamNearestList() {
     const dist = formatTrafficCamDistanceLabel(entry.distanceM);
     btn.textContent = `${label} · ${dist}（${dir}）`;
     btn.addEventListener('click', () => flyToTrafficCam(cam));
-    list.appendChild(btn);
+    const recBtn = document.createElement('button');
+    recBtn.type = 'button';
+    recBtn.className = 'traffic-cam-record-item-btn';
+    recBtn.setAttribute('aria-label', '記錄這支鏡頭');
+    recBtn.title = '記錄這支';
+    recBtn.textContent = '📌';
+    recBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      saveCameraRecordFromCam(cam);
+    });
+    row.appendChild(btn);
+    row.appendChild(recBtn);
+    list.appendChild(row);
   }
 }
 
@@ -3482,6 +3511,323 @@ async function fetchOsrmRouteWithProfiles(profiles, start, end) {
   return { parsed: null, lastJson, lastOk };
 }
 
+/** @type {Object[]} */
+let trailRecordsCache = [];
+/** @type {Object[]} */
+let cameraRecordsCache = [];
+
+function loadTrailRecordsFromStorage() {
+  const parsed = parseRecordsJson(localStorage.getItem(TRAIL_RECORDS_STORAGE_KEY));
+  let list = [];
+  for (const r of parsed) {
+    if (!r || typeof r !== 'object') continue;
+    const draft = {
+      start: /** @type {{ start?: string }} */ (r).start,
+      end: /** @type {{ end?: string }} */ (r).end,
+      startCurrent: /** @type {{ startCurrent?: boolean }} */ (r).startCurrent,
+      profile: /** @type {{ profile?: string }} */ (r).profile,
+      name: /** @type {{ name?: string }} */ (r).name,
+      savedAt: /** @type {{ savedAt?: number }} */ (r).savedAt,
+    };
+    if (!validateTrailRecordDraft(draft).ok) continue;
+    list = upsertTrailRecord(list, draft);
+  }
+  trailRecordsCache = list;
+  return list;
+}
+
+function saveTrailRecordsToStorage() {
+  try {
+    localStorage.setItem(TRAIL_RECORDS_STORAGE_KEY, JSON.stringify(trailRecordsCache));
+  } catch {
+  }
+}
+
+function loadCameraRecordsFromStorage() {
+  const parsed = parseRecordsJson(localStorage.getItem(CAMERA_RECORDS_STORAGE_KEY));
+  let list = [];
+  for (const r of parsed) {
+    if (!r) continue;
+    list = upsertCameraRecord(list, r);
+  }
+  cameraRecordsCache = list;
+  return list;
+}
+
+function saveCameraRecordsToStorage() {
+  try {
+    localStorage.setItem(CAMERA_RECORDS_STORAGE_KEY, JSON.stringify(cameraRecordsCache));
+  } catch {
+  }
+}
+
+function closeAllRecordsPanels() {
+  $('trailRecordsPanel')?.classList.add('hidden');
+  $('cameraRecordsPanel')?.classList.add('hidden');
+}
+
+function toggleTrailRecordsPanel(forceOpen) {
+  const panel = $('trailRecordsPanel');
+  if (!panel) return;
+  const open = typeof forceOpen === 'boolean' ? forceOpen : panel.classList.contains('hidden');
+  closeAllRecordsPanels();
+  if (!open) return;
+  loadTrailRecordsFromStorage();
+  renderTrailRecordList();
+  panel.classList.remove('hidden');
+  if (!document.body.classList.contains('fs-map')) {
+    panel.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  }
+}
+
+function toggleCameraRecordsPanel(forceOpen) {
+  const panel = $('cameraRecordsPanel');
+  if (!panel) return;
+  const open = typeof forceOpen === 'boolean' ? forceOpen : panel.classList.contains('hidden');
+  closeAllRecordsPanels();
+  if (!open) return;
+  loadCameraRecordsFromStorage();
+  renderCameraRecordList();
+  panel.classList.remove('hidden');
+  if (!document.body.classList.contains('fs-map')) {
+    panel.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  }
+}
+
+function getCurrentTrailRecordDraft() {
+  return {
+    start: $('routeStart')?.value ?? '',
+    end: $('routeEnd')?.value ?? '',
+    startCurrent: $('routeStartCurrent')?.checked ?? false,
+    profile: $('routeProfile')?.value ?? 'foot',
+    name: $('trailRecordName')?.value ?? '',
+  };
+}
+
+function fillRouteFormFromRecord(record) {
+  $('routePanel')?.classList.remove('hidden');
+  const startEl = $('routeStart');
+  const endEl = $('routeEnd');
+  const curEl = $('routeStartCurrent');
+  const profileEl = $('routeProfile');
+  if (startEl) startEl.value = record.startCurrent ? '' : record.start || '';
+  if (endEl) endEl.value = record.end || '';
+  if (curEl) curEl.checked = Boolean(record.startCurrent);
+  if (profileEl) profileEl.value = record.profile || 'foot';
+  syncRouteStartField();
+  syncRouteProfileUi();
+}
+
+function scrollRoutePanelIntoView() {
+  if (document.body.classList.contains('fs-map')) return;
+  $('routePanel')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+}
+
+function applyTrailRecord(record, startRoute = false) {
+  if (!record) return;
+  fillRouteFormFromRecord(record);
+  scrollRoutePanelIntoView();
+  const title = record.name || autoTrailRecordName(record);
+  setStatus('routeStatus', startRoute ? `正在依紀錄「${title}」規劃路線…` : `已填入紀錄：${title}`);
+  if (startRoute) void onRoutePlan();
+}
+
+function onTrailRecordSave() {
+  const draft = getCurrentTrailRecordDraft();
+  const v = validateTrailRecordDraft(draft);
+  if (!v.ok) {
+    setStatus('trailRecordStatus', v.message);
+    return;
+  }
+  const nameInput = (draft.name || '').trim();
+  const entry = {
+    ...draft,
+    name: nameInput || autoTrailRecordName(draft),
+    savedAt: Date.now(),
+  };
+  trailRecordsCache = upsertTrailRecord(trailRecordsCache, entry);
+  saveTrailRecordsToStorage();
+  renderTrailRecordList();
+  setStatus('trailRecordStatus', `已儲存：${entry.name}`);
+}
+
+function renderTrailRecordList() {
+  const list = $('trailRecordList');
+  const empty = $('trailRecordEmpty');
+  if (!list) return;
+  list.replaceChildren();
+  if (!trailRecordsCache.length) return;
+  trailRecordsCache.forEach((record, index) => {
+    const li = document.createElement('li');
+    li.className = 'record-item';
+    const mode = routeProfileModeLabel(record.profile);
+    const startLabel = record.startCurrent ? '目前位置' : record.start || '（起點）';
+    const meta = `${startLabel} → ${record.end} · ${mode}`;
+    const title = record.name || autoTrailRecordName(record);
+
+    const mainBtn = document.createElement('button');
+    mainBtn.type = 'button';
+    mainBtn.className = 'record-item-main';
+    mainBtn.innerHTML = `<p class="record-item-title">${htmlEscape(title)}</p><p class="record-item-meta">${htmlEscape(meta)}</p>`;
+    mainBtn.addEventListener('click', () => applyTrailRecord(record, false));
+
+    const actions = document.createElement('div');
+    actions.className = 'record-item-actions';
+
+    const fillBtn = document.createElement('button');
+    fillBtn.type = 'button';
+    fillBtn.className = 'btn';
+    fillBtn.textContent = '填入';
+    fillBtn.addEventListener('click', () => applyTrailRecord(record, false));
+
+    const startBtn = document.createElement('button');
+    startBtn.type = 'button';
+    startBtn.className = 'btn primary';
+    startBtn.textContent = '▶ 直接開始';
+    startBtn.addEventListener('click', () => applyTrailRecord(record, true));
+
+    const delBtn = document.createElement('button');
+    delBtn.type = 'button';
+    delBtn.className = 'btn ghost btn-record-delete';
+    delBtn.textContent = '刪除';
+    delBtn.addEventListener('click', () => {
+      trailRecordsCache = removeTrailRecordAt(trailRecordsCache, index);
+      saveTrailRecordsToStorage();
+      renderTrailRecordList();
+      setStatus('trailRecordStatus', '已刪除紀錄。');
+    });
+
+    actions.appendChild(fillBtn);
+    actions.appendChild(startBtn);
+    actions.appendChild(delBtn);
+    li.appendChild(mainBtn);
+    li.appendChild(actions);
+    list.appendChild(li);
+  });
+}
+
+/**
+ * @param {Object} record
+ * @returns {Object|null}
+ */
+function camFromStoredRecord(record) {
+  const norm = normalizeCameraRecordEntry(record);
+  if (!norm) return null;
+  if (trafficCamData?.cameras?.length && norm.id) {
+    const found = trafficCamData.cameras.find((c) => c.id === norm.id);
+    if (found) {
+      return {
+        ...found,
+        stream: found.stream || norm.stream,
+        snapshot: found.snapshot || norm.snapshot,
+      };
+    }
+  }
+  return norm;
+}
+
+async function ensureTrafficCamsEnabledForRecord() {
+  if (!trafficCamOn) {
+    await enableTrafficCams();
+    return Boolean(trafficCamOn && trafficCamData);
+  }
+  if (!trafficCamData) return loadTrafficCamDataIfNeeded();
+  return true;
+}
+
+async function openCameraRecord(record) {
+  setStatus('cameraRecordStatus', '開啟紀錄中…');
+  const ok = await ensureTrafficCamsEnabledForRecord();
+  if (!ok) {
+    setStatus('cameraRecordStatus', '無法載入路況鏡頭，請稍後再試。');
+    return;
+  }
+  const cam = camFromStoredRecord(record);
+  if (!cam) {
+    setStatus('cameraRecordStatus', '紀錄資料不完整，無法開啟。');
+    return;
+  }
+  flyToTrafficCam(cam);
+  setStatus('cameraRecordStatus', `已開啟：${record.name || trafficCamShortLabel(cam)}`);
+}
+
+function saveCameraRecordFromCam(cam) {
+  if (!cam) {
+    setStatus('cameraRecordStatus', '請先選擇或開啟一支路況鏡頭。');
+    return;
+  }
+  loadCameraRecordsFromStorage();
+  const entry = normalizeCameraRecordEntry({
+    id: cam.id,
+    road: cam.road,
+    mile: cam.mile,
+    desc: cam.desc,
+    lat: cam.lat,
+    lon: cam.lon,
+    stream: cam.stream,
+    snapshot: cam.snapshot,
+    name: cam.desc || trafficCamShortLabel(cam),
+  });
+  if (!entry) {
+    setStatus('cameraRecordStatus', '無法記錄：缺少座標或影像網址。');
+    return;
+  }
+  cameraRecordsCache = upsertCameraRecord(cameraRecordsCache, entry);
+  saveCameraRecordsToStorage();
+  setStatus('cameraRecordStatus', `已記錄：${entry.name}`);
+  if (!$('cameraRecordsPanel')?.classList.contains('hidden')) renderCameraRecordList();
+}
+
+function renderCameraRecordList() {
+  const list = $('cameraRecordList');
+  const empty = $('cameraRecordEmpty');
+  if (!list) return;
+  list.replaceChildren();
+  if (!cameraRecordsCache.length) return;
+  cameraRecordsCache.forEach((record, index) => {
+    const li = document.createElement('li');
+    li.className = 'record-item';
+    const title = record.name || formatCameraRecordCoordsLine(record);
+    const meta = formatCameraRecordCoordsLine(record);
+
+    const mainBtn = document.createElement('button');
+    mainBtn.type = 'button';
+    mainBtn.className = 'record-item-main';
+    mainBtn.innerHTML = `<p class="record-item-title">${htmlEscape(title)}</p><p class="record-item-meta">${htmlEscape(meta)}</p>`;
+    mainBtn.addEventListener('click', () => {
+      void openCameraRecord(record);
+    });
+
+    const actions = document.createElement('div');
+    actions.className = 'record-item-actions';
+
+    const viewBtn = document.createElement('button');
+    viewBtn.type = 'button';
+    viewBtn.className = 'btn primary';
+    viewBtn.textContent = '查看';
+    viewBtn.addEventListener('click', () => {
+      void openCameraRecord(record);
+    });
+
+    const delBtn = document.createElement('button');
+    delBtn.type = 'button';
+    delBtn.className = 'btn ghost btn-record-delete';
+    delBtn.textContent = '刪除';
+    delBtn.addEventListener('click', () => {
+      cameraRecordsCache = removeCameraRecordAt(cameraRecordsCache, index);
+      saveCameraRecordsToStorage();
+      renderCameraRecordList();
+      setStatus('cameraRecordStatus', '已刪除紀錄。');
+    });
+
+    actions.appendChild(viewBtn);
+    actions.appendChild(delBtn);
+    li.appendChild(mainBtn);
+    li.appendChild(actions);
+    list.appendChild(li);
+  });
+}
+
 function syncRouteProfileUi() {
   const sel = $('routeProfile');
   const start = $('routeStart');
@@ -4616,6 +4962,14 @@ function bindUi() {
   $('btnRouteOpen')?.addEventListener('click', () => {
     $('routePanel')?.classList.toggle('hidden');
   });
+  $('btnTrailRecordsOpen')?.addEventListener('click', () => toggleTrailRecordsPanel());
+  $('btnTrailRecordsClose')?.addEventListener('click', () => toggleTrailRecordsPanel(false));
+  $('btnTrailRecordSave')?.addEventListener('click', () => onTrailRecordSave());
+  $('btnCameraRecordsOpen')?.addEventListener('click', () => toggleCameraRecordsPanel());
+  $('btnCameraRecordsClose')?.addEventListener('click', () => toggleCameraRecordsPanel(false));
+  $('btnTrafficCamRecordSave')?.addEventListener('click', () => {
+    saveCameraRecordFromCam(trafficCamSelectedCam);
+  });
   $('routeStartCurrent')?.addEventListener('change', syncRouteStartField);
   $('routeProfile')?.addEventListener('change', syncRouteProfileUi);
   syncRouteProfileUi();
@@ -4706,6 +5060,8 @@ function bindUi() {
 
 function init() {
   $('versionTag').textContent = VERSION_LABEL;
+  loadTrailRecordsFromStorage();
+  loadCameraRecordsFromStorage();
   syncFullscreenButtonLabel();
   moveSpeedMultiplier = loadMoveSpeedMultiplier();
   trailKmh = loadTrailSpeedKmh();
