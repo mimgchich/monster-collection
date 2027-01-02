@@ -4,18 +4,18 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
   <meta name="theme-color" content="#0f172a" />
-  <meta name="game-version" content="步道街景版（1/2）" />
+  <meta name="game-version" content="步道街景全螢幕版（1/2）" />
   <title>怪獸收集・衛星街道版</title>
-  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css?v=20270102-4" />
-  <link rel="stylesheet" href="https://unpkg.com/maplibre-gl@4/dist/maplibre-gl.css?v=20270102-4" />
-  <link rel="stylesheet" href="style.css?v=20270102-4" />
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css?v=20270102-5" />
+  <link rel="stylesheet" href="https://unpkg.com/maplibre-gl@4/dist/maplibre-gl.css?v=20270102-5" />
+  <link rel="stylesheet" href="style.css?v=20270102-5" />
 </head>
 <body>
   <div id="app">
     <header class="top-bar">
       <div class="brand">
         <h1>怪獸收集</h1>
-        <span class="version-tag" id="versionTag">步道街景版（1/2）</span>
+        <span class="version-tag" id="versionTag">步道街景全螢幕版（1/2）</span>
       </div>
       <div class="top-actions">
         <button type="button" id="btnCheckUpdate" class="btn ghost">檢查更新</button>
@@ -100,16 +100,24 @@
         <dl class="street-meta" id="streetMeta"></dl>
         <p class="street-attribution">街景照片 © Mapillary 貢獻者（CC BY-SA）</p>
       </section>
-      <section id="trailStreetBar" class="trail-street-bar hidden" aria-label="步道街景輪播">
-        <div class="trail-street-images" aria-hidden="false">
-          <img id="trailStreetImgA" class="trail-street-img trail-street-img-visible" alt="" loading="lazy" />
-          <img id="trailStreetImgB" class="trail-street-img" alt="" loading="lazy" />
+      <section id="trailStreetBar" class="trail-street-bar hidden" aria-label="步道街景全螢幕">
+        <div class="trail-photo-stage">
+          <div class="trail-photo-placeholder" aria-hidden="true"></div>
+          <img id="trailStreetImgA" class="trail-street-img trail-street-img-visible" alt="" decoding="async" />
+          <img id="trailStreetImgB" class="trail-street-img" alt="" decoding="async" />
+          <div class="trail-status-overlay">
+            <p id="trailStreetStatus" class="trail-street-status" aria-live="polite"></p>
+            <p id="trailStreetMeta" class="trail-street-meta"></p>
+            <p class="trail-street-attribution">街景照片 © Mapillary 貢獻者（CC BY-SA）</p>
+          </div>
         </div>
-        <p id="trailStreetMeta" class="trail-street-meta"></p>
-        <p id="trailStreetStatus" class="trail-street-status" aria-live="polite"></p>
-        <p class="trail-street-attribution">街景照片 © Mapillary 貢獻者（CC BY-SA）</p>
-        <div class="trail-street-bar-controls">
-          <button type="button" id="btnTrailExit" class="btn ghost">退出步道</button>
+        <div id="trailSpeedOverlay" class="trail-speed-overlay hidden" aria-label="步道行走速度">
+          <span class="trail-speed-label">步道速度 km/h</span>
+          <div class="trail-speed-btns" role="group" aria-label="步道速度">
+            <button type="button" class="trail-speed-btn active" data-trail-kmh="5" aria-pressed="true">5</button>
+            <button type="button" class="trail-speed-btn" data-trail-kmh="15" aria-pressed="false">15</button>
+            <button type="button" class="trail-speed-btn" data-trail-kmh="45" aria-pressed="false">45</button>
+          </div>
         </div>
       </section>
       <div class="move-speed-block">
@@ -186,8 +194,8 @@
     衛星圖資來源 Esri — World Imagery（僅限<strong>非商業</strong>使用須保留標示）。地名標籤：Esri Reference。
   </footer>
 
-  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js?v=20270102-4"></script>
-  <script src="https://unpkg.com/maplibre-gl@4/dist/maplibre-gl.js?v=20270102-4"></script>
-  <script type="module" src="app.js?v=20270102-4"></script>
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js?v=20270102-5"></script>
+  <script src="https://unpkg.com/maplibre-gl@4/dist/maplibre-gl.js?v=20270102-5"></script>
+  <script type="module" src="app.js?v=20270102-5"></script>
 </body>
 </html>

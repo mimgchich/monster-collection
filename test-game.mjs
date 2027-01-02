@@ -58,10 +58,24 @@ import {
   routeTapStepM,
   FLIGHT_SPEED_MPS,
   trailPhotoDwellMs,
+  trailCrossfadeMs,
   trailProfileFallbackOrder,
   trailStreetRotationIndex,
   shouldRefetchTrailStreet,
+  shouldRefetchTrailRouteDistance,
   TRAIL_STREET_REFETCH_M,
+  TRAIL_SPEED_OPTIONS_KMH,
+  TRAIL_DEFAULT_SPEED_KMH,
+  TRAIL_SPEED_STORAGE_KEY,
+  normalizeTrailSpeedKmh,
+  trailSpeedMps,
+  trailSpeedKmh,
+  trailPrefetchDistanceSamples,
+  trailPrefetchRoutePoints,
+  mergeMapillaryImageLists,
+  sortTrailImagesByPosition,
+  TRAIL_TAP_STEP_M,
+  MAPILLARY_SEARCH_RADIUS_TRAIL_STEPS_M,
 } from './game.js';
 
 let failed = 0;
@@ -185,7 +199,15 @@ assert(flightPhaseLabel(0) === '待起飛' && flightPhaseLabel(0.5) === '巡航�
 assert(flightPhaseLabel(0.05) === '起飛中' && flightPhaseLabel(0.95) === '降落中', 'phase 起降');
 assert(flightSpeedKmh(1) === 900 && flightSpeedKmh(100) === 90000, 'flight speed km/h');
 assert(routeSpeedMps('flight', 1) === FLIGHT_SPEED_MPS, 'routeSpeedMps flight');
+assert(routeSpeedMps('road', 10) === WALK_SPEED_MPS * 10, 'routeSpeedMps road 10x 不變');
+assert(routeSpeedMps('trail', 100, 5) === trailSpeedMps(5), 'trail 忽略全域倍率');
+assert(trailSpeedMps(5) === 5 / 3.6, 'trail 5 km/h m/s');
+assert(trailSpeedKmh(99) === TRAIL_DEFAULT_SPEED_KMH, 'trail 速度預設 5');
+assert(normalizeTrailSpeedKmh(15) === 15, 'trail 15');
+assert(TRAIL_SPEED_OPTIONS_KMH.join(',') === '5,15,45', 'trail 速度選項');
+assert(routeTapStepM('trail', 100, 45) === TRAIL_TAP_STEP_M, 'trail 點按 20m');
 assert(routeTapStepM('flight', 1) === 5000, 'flight tap step');
+assert(routeTapStepM('road', 10) === TAP_STEP_M * 10, 'road tap 仍乘倍率');
 
 const nowGeo = 1_700_000_000_000;
 assert(
@@ -533,7 +555,8 @@ assert(indexHtml.includes('map3d'), 'index.html 含 map3d');
 assert(indexHtml.includes('btnToggle3d'), 'index.html 含 btnToggle3d');
 assert(/maplibre/i.test(indexHtml), 'index.html 含 maplibre');
 assert(appJsSource.includes('pitch: 60'), 'app.js 含 pitch: 60');
-assert(trailPhotoDwellMs === 6000, 'trailPhotoDwellMs 6000');
+assert(trailPhotoDwellMs === 8000, 'trailPhotoDwellMs 8000');
+assert(trailCrossfadeMs === 1500, 'trailCrossfadeMs 1500');
 assert(trailProfileFallbackOrder().join(',') === 'foot,driving', 'trailProfileFallbackOrder');
 assert(trailStreetRotationIndex(0, 5) === 1, 'trail 輪播 index 0→1');
 assert(trailStreetRotationIndex(4, 5) === 0, 'trail 輪播 wrap');
@@ -542,23 +565,64 @@ assert(
   'trail refetch 同點',
 );
 assert(
-  shouldRefetchTrailStreet(25.0, 121.5, 25.002, 121.5, 150) === true,
-  'trail refetch 超過門檻',
+  shouldRefetchTrailRouteDistance(100, 280, 200) === false,
+  'trail 路線 refetch 未達 200m',
 );
-assert(TRAIL_STREET_REFETCH_M === 150, 'TRAIL_STREET_REFETCH_M 150');
+assert(
+  shouldRefetchTrailRouteDistance(100, 310, 200) === true,
+  'trail 路線 refetch 超過 200m',
+);
+assert(TRAIL_STREET_REFETCH_M === 200, 'TRAIL_STREET_REFETCH_M 200');
+assert(MAPILLARY_SEARCH_RADIUS_TRAIL_STEPS_M.join(',') === '250,500,1000', 'trail 半徑步進');
 
-assert(appJsSource.includes('步道街景版（1/2）'), 'app.js 含新版本標記');
-assert(appJsSource.includes("ASSET_V = '20270102-4'"), 'app.js ASSET_V 20270102-4');
-assert(indexHtml.includes('步道街景版（1/2）'), 'index.html 含版本標記');
-assert(indexHtml.includes('20270102-4'), 'index.html 靜態資源 v=20270102-4');
+const prefetchNearEnd = trailPrefetchDistanceSamples(950, 1000);
+assert(prefetchNearEnd.length >= 1, '預取樣本至少目前點');
+assert(prefetchNearEnd.every((s) => s.distanceM <= 1000), '預取 clamp 路線終點');
+const routePts = trailPrefetchRoutePoints(
+  [{ lat: 25, lng: 121 }, { lat: 25.001, lng: 121 }],
+  [0, 111],
+  50,
+  111,
+);
+assert(routePts.length >= 1 && routePts[0].lat != null, '預取路線點含座標');
+
+const merged = mergeMapillaryImageLists(
+  [{ id: 'a' }, { id: 'b' }],
+  [{ id: 'b' }, { id: 'c' }],
+);
+assert(merged.length === 3, 'merge dedupe');
+const sorted = sortTrailImagesByPosition(
+  [
+    { id: 'x', geometry: { coordinates: [121.01, 25.01] } },
+    { id: 'y', geometry: { coordinates: [121.0, 25.0] } },
+  ],
+  25,
+  121,
+);
+assert(sorted[0].image.id === 'y', 'sort 最近優先');
+
+assert(appJsSource.includes('步道街景全螢幕版（1/2）'), 'app.js 含新版本標記');
+assert(appJsSource.includes("ASSET_V = '20270102-5'"), 'app.js ASSET_V 20270102-5');
+assert(
+  appJsSource.includes('TRAIL_SPEED_STORAGE_KEY') || appJsSource.includes(TRAIL_SPEED_STORAGE_KEY),
+  'app.js trail speed key',
+);
+assert(indexHtml.includes('步道街景全螢幕版（1/2）'), 'index.html 含版本標記');
+assert(indexHtml.includes('20270102-5'), 'index.html 靜態資源 v=20270102-5');
+assert(indexHtml.includes('trail-photo-stage'), 'index 街景全螢幕舞台');
+assert(indexHtml.includes('trail-status-overlay'), 'index 狀態疊層');
+assert(indexHtml.includes('data-trail-kmh="5"'), 'index 步道速度 5');
 assert(indexHtml.includes('value="flight"'), 'index.html flight option');
 assert(indexHtml.includes('value="trail"'), 'index.html trail option');
 assert(indexHtml.includes('id="trailStreetBar"'), 'index trailStreetBar');
+assert(!indexHtml.includes('id="btnTrailExit"'), 'index 無獨立退出步道（用路線結束）');
 assert(indexHtml.includes('id="trailStreetImgA"') && indexHtml.includes('id="trailStreetImgB"'), 'index 兩張 trail img');
 assert(
   appJsSource.includes("routeMode = 'trail'") && appJsSource.includes('enableTrailStreetUi'),
   'app.js routeMode trail 與自動步道 UI',
 );
+assert(appJsSource.includes('fetchMapillaryImagesNearTrail'), 'app.js trail 專用 Mapillary 查詢');
+assert(appJsSource.includes('requestTrailStreetPrefetch'), 'app.js 步道預取佇列');
 assert(appJsSource.includes('routePlaying = true') && appJsSource.includes('enterMapFullscreenMode'), 'app.js 步道規劃後自動開始與全螢幕');
 assert(appJsSource.includes('greatCircleCoords'), 'app.js greatCircleCoords');
 assert(appJsSource.includes('splitRouteAtAntimeridian'), 'app.js splitRouteAtAntimeridian');
@@ -593,6 +657,9 @@ assert(
 );
 
 const styleCss = readFileSync(new URL('./style.css', import.meta.url), 'utf8');
+assert(styleCss.includes('trail-photo-stage'), 'style 街景全螢幕');
+assert(styleCss.includes('#viewMap.trail-mode .map-street-wrap') && styleCss.includes('right:'), 'style 地圖 inset 右下');
+assert(styleCss.includes('trail-status-overlay'), 'style 狀態疊層');
 assert(styleCss.includes('body.fs-map'), 'style.css 含 fs-map');
 assert(styleCss.includes('body.fs-map') && styleCss.includes('route-controls'), 'style fs-map routeControls');
 assert(styleCss.includes('100dvh'), 'style.css 全螢幕地圖 100dvh');

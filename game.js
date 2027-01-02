@@ -895,27 +895,165 @@ export function flightSpeedKmh(multiplier) {
  * @param {number} multiplier
  * @returns {number} m/s
  */
-export function routeSpeedMps(mode, multiplier) {
+/** 步道速度選項（km/h）與 localStorage 鍵 */
+export const TRAIL_SPEED_OPTIONS_KMH = [5, 15, 45];
+export const TRAIL_SPEED_STORAGE_KEY = 'monster-trail-speed-kmh';
+export const TRAIL_DEFAULT_SPEED_KMH = 5;
+/** 步道手動點按沿路位移（公尺） */
+export const TRAIL_TAP_STEP_M = 20;
+
+/**
+ * @param {number|null|undefined} kmh
+ * @returns {number} 5、15 或 45
+ */
+export function normalizeTrailSpeedKmh(kmh) {
+  const n = Number(kmh);
+  if (TRAIL_SPEED_OPTIONS_KMH.includes(n)) return n;
+  return TRAIL_DEFAULT_SPEED_KMH;
+}
+
+/**
+ * @param {number} kmh
+ * @returns {number} m/s
+ */
+export function trailSpeedMps(kmh) {
+  return normalizeTrailSpeedKmh(kmh) / 3.6;
+}
+
+/**
+ * @param {number} kmh
+ * @returns {number} km/h（正規化後）
+ */
+export function trailSpeedKmh(kmh) {
+  return normalizeTrailSpeedKmh(kmh);
+}
+
+/**
+ * @param {'flight'|'road'|'trail'} mode
+ * @param {number} multiplier
+ * @param {number} [trailKmh=TRAIL_DEFAULT_SPEED_KMH]
+ * @returns {number} m/s
+ */
+export function routeSpeedMps(mode, multiplier, trailKmh = TRAIL_DEFAULT_SPEED_KMH) {
   if (mode === 'flight') return FLIGHT_SPEED_MPS * normalizeMoveSpeedMultiplier(multiplier);
+  if (mode === 'trail') return trailSpeedMps(trailKmh);
   return WALK_SPEED_MPS * normalizeMoveSpeedMultiplier(multiplier);
 }
 
 /**
  * @param {'flight'|'road'|'trail'} mode
  * @param {number} multiplier
+ * @param {number} [trailKmh=TRAIL_DEFAULT_SPEED_KMH]
  * @returns {number} 單次點按沿路距離（公尺）
  */
-export function routeTapStepM(mode, multiplier) {
+export function routeTapStepM(mode, multiplier, trailKmh = TRAIL_DEFAULT_SPEED_KMH) {
   const mult = normalizeMoveSpeedMultiplier(multiplier);
   if (mode === 'flight') return 5000 * mult;
+  if (mode === 'trail') return TRAIL_TAP_STEP_M;
   return TAP_STEP_M * mult;
 }
 
 /** 步道街景輪播：每張停留毫秒 */
-export const trailPhotoDwellMs = 6000;
+export const trailPhotoDwellMs = 8000;
 
-/** 步道行走中重新抓取街景的最小位移（公尺） */
-export const TRAIL_STREET_REFETCH_M = 150;
+/** 街景切換淡入淡出毫秒 */
+export const trailCrossfadeMs = 1500;
+
+/** 步道行走中重新抓取街景的最小路線進度位移（公尺） */
+export const TRAIL_STREET_REFETCH_M = 200;
+
+/** 步道 Mapillary 搜尋半徑步進（公尺） */
+export const MAPILLARY_SEARCH_RADIUS_TRAIL_STEPS_M = [250, 500, 1000];
+
+/** 步道沿路預取位移（公尺，相對目前位置） */
+export const TRAIL_PREFETCH_AHEAD_M = [0, 100, 300, 600];
+
+/**
+ * 步道預取樣本沿路距離（clamp 至路線終點）
+ * @param {number} routeDoneM
+ * @param {number} routeTotalM
+ * @param {number[]} [aheadOffsetsM]
+ */
+export function trailPrefetchDistanceSamples(
+  routeDoneM,
+  routeTotalM,
+  aheadOffsetsM = TRAIL_PREFETCH_AHEAD_M,
+) {
+  const done = Math.max(0, routeDoneM);
+  const total = Math.max(0, routeTotalM);
+  const remaining = Math.max(0, total - done);
+  const seen = new Set();
+  /** @type {{ distanceM: number, offsetM: number, clampedOffset: boolean }[]} */
+  const out = [];
+  for (const off of aheadOffsetsM) {
+    const clampedOffset = off > remaining;
+    const dist = done + Math.min(off, remaining);
+    const key = dist.toFixed(3);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({ distanceM: dist, offsetM: off, clampedOffset });
+  }
+  return out;
+}
+
+/**
+ * @param {{ lat: number, lng: number }[]} coords
+ * @param {number[]} cumDist
+ * @param {number} routeDoneM
+ * @param {number} routeTotalM
+ * @param {number[]} [aheadOffsetsM]
+ */
+export function trailPrefetchRoutePoints(
+  coords,
+  cumDist,
+  routeDoneM,
+  routeTotalM,
+  aheadOffsetsM = TRAIL_PREFETCH_AHEAD_M,
+) {
+  return trailPrefetchDistanceSamples(routeDoneM, routeTotalM, aheadOffsetsM).map((s) => ({
+    ...s,
+    ...positionAtRouteDistance(coords, cumDist, s.distanceM),
+  }));
+}
+
+/**
+ * @param {MapillaryImageLike[][]} lists
+ * @returns {MapillaryImageLike[]}
+ */
+export function mergeMapillaryImageLists(...lists) {
+  return dedupeMapillaryImages(lists.flat().filter(Boolean));
+}
+
+/**
+ * @param {MapillaryImageLike[]} images
+ * @param {number} lat
+ * @param {number} lon
+ * @returns {{ image: MapillaryImageLike, distanceM: number }[]}
+ */
+export function sortTrailImagesByPosition(images, lat, lon) {
+  const withDist = [];
+  for (const img of images ?? []) {
+    const coords = imageCoordinates(img);
+    if (!coords) continue;
+    withDist.push({
+      image: img,
+      distanceM: haversineMeters(lat, lon, coords[1], coords[0]),
+    });
+  }
+  withDist.sort((a, b) => a.distanceM - b.distanceM);
+  return withDist;
+}
+
+/**
+ * 是否應依路線進度重新預取步道街景
+ * @param {number|null|undefined} lastDoneM
+ * @param {number} doneM
+ * @param {number} [thresholdM]
+ */
+export function shouldRefetchTrailRouteDistance(lastDoneM, doneM, thresholdM = TRAIL_STREET_REFETCH_M) {
+  if (lastDoneM == null || !Number.isFinite(lastDoneM)) return true;
+  return doneM - lastDoneM >= thresholdM;
+}
 
 /** 步道 OSRM profile 嘗試順序（foot 優先，開車備援） */
 export function trailProfileFallbackOrder() {

@@ -537,47 +537,79 @@ body.route-mode-on.route-trail-line .route-progress {
   padding-left: 6px;
 }
 
-/* 步道模式：地圖在上、街景輪播在下 */
+/* 步道模式：街景全螢幕底圖 + 右下角小地圖 inset */
+body.trail-mode-on #viewMap.trail-mode {
+  min-height: 100dvh;
+}
+
 #viewMap.trail-mode {
-  display: flex;
-  flex-direction: column;
+  position: relative;
+  min-height: min(72dvh, 560px);
+  overflow: hidden;
 }
 
 #viewMap.trail-mode .map-street-wrap {
-  flex: 1 1 auto;
-  min-height: min(52vh, 420px);
+  position: absolute;
+  z-index: 720;
+  right: calc(10px + env(safe-area-inset-right, 0px));
+  bottom: calc(10px + env(safe-area-inset-bottom, 0px));
+  width: min(320px, 36vw);
+  height: min(220px, 22dvh);
+  min-width: 140px;
+  min-height: 100px;
+  border-radius: 12px;
+  overflow: hidden;
+  border: 2px solid rgba(148, 163, 184, 0.45);
+  box-shadow: 0 4px 20px rgba(0, 0, 0, 0.55);
+  pointer-events: auto;
 }
 
 #viewMap.trail-mode #map,
 #viewMap.trail-mode #map3d {
+  width: 100% !important;
   height: 100% !important;
-  min-height: min(36vh, 280px);
+  min-height: 0 !important;
 }
 
-#viewMap.trail-mode .nearby-panel {
-  max-height: 18vh;
+#viewMap.trail-mode .sky-gradient {
+  display: none;
+}
+
+body.trail-mode-on .nearby-panel,
+body.trail-mode-on .dpad,
+body.trail-mode-on .move-speed-block,
+body.trail-mode-on .map-move-hint {
+  display: none !important;
 }
 
 .trail-street-bar {
-  flex: 0 0 auto;
-  margin: 8px 12px 0;
+  position: absolute;
+  inset: 0;
+  z-index: 600;
+  margin: 0;
   padding: 0;
-  border-radius: 12px;
-  overflow: hidden;
-  border: 1px solid #334155;
+  border: none;
   background: #0f172a;
+  pointer-events: none;
 }
 
 .trail-street-bar.hidden {
   display: none !important;
 }
 
-.trail-street-images {
-  position: relative;
+.trail-photo-stage {
+  position: absolute;
+  inset: 0;
   width: 100%;
-  height: min(42dvh, 360px);
-  background: #1e293b;
+  height: 100%;
+  min-height: 100dvh;
   overflow: hidden;
+}
+
+.trail-photo-placeholder {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(165deg, #1e293b 0%, #0f172a 45%, #334155 100%);
 }
 
 .trail-street-img {
@@ -586,36 +618,163 @@ body.route-mode-on.route-trail-line .route-progress {
   width: 100%;
   height: 100%;
   object-fit: cover;
+  object-position: center;
   opacity: 0;
-  transition: opacity 1.2s ease;
+  transition: opacity 1.5s ease;
   pointer-events: none;
+  transform: scale(1.04);
+  will-change: opacity, transform;
 }
 
 .trail-street-img.trail-street-img-visible {
   opacity: 1;
+  animation: trail-kenburns 48s ease-in-out infinite alternate;
+}
+
+@keyframes trail-kenburns {
+  from {
+    transform: scale(1.02) translate(0, 0);
+  }
+  to {
+    transform: scale(1.08) translate(-1.2%, 0.6%);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .trail-street-img.trail-street-img-visible {
+    animation: none;
+    transform: scale(1);
+  }
+}
+
+.trail-status-overlay {
+  position: absolute;
+  left: calc(10px + env(safe-area-inset-left, 0px));
+  right: calc(min(320px, 36vw) + 28px + env(safe-area-inset-right, 0px));
+  bottom: calc(10px + env(safe-area-inset-bottom, 0px));
+  z-index: 2;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: rgba(15, 23, 42, 0.72);
+  border: 1px solid rgba(148, 163, 184, 0.25);
+  pointer-events: none;
+  max-width: min(420px, 72vw);
 }
 
 .trail-street-meta,
 .trail-street-status {
   margin: 0;
-  padding: 6px 12px;
   font-size: 0.78rem;
+  color: #e2e8f0;
+  line-height: 1.4;
+}
+
+.trail-street-status {
+  font-weight: 600;
+}
+
+.trail-street-meta {
+  margin-top: 4px;
   color: #94a3b8;
-  line-height: 1.35;
+  font-size: 0.72rem;
 }
 
 .trail-street-attribution {
-  margin: 0;
-  padding: 0 12px 4px;
-  font-size: 0.72rem;
+  margin: 4px 0 0;
+  font-size: 0.65rem;
   color: #64748b;
 }
 
-.trail-street-bar-controls {
-  padding: 6px 12px calc(8px + env(safe-area-inset-bottom, 0px));
+.trail-speed-overlay {
+  position: absolute;
+  z-index: 1105;
+  top: calc(96px + env(safe-area-inset-top, 0px));
+  left: calc(10px + env(safe-area-inset-left, 0px));
   display: flex;
-  justify-content: flex-end;
+  flex-wrap: wrap;
+  align-items: center;
   gap: 8px;
+  padding: 8px 10px;
+  border-radius: 12px;
+  background: rgba(30, 41, 59, 0.92);
+  border: 1px solid rgba(148, 163, 184, 0.35);
+  box-shadow: 0 2px 12px rgba(0, 0, 0, 0.4);
+  pointer-events: auto;
+  max-width: min(calc(100% - min(320px, 36vw) - 40px), 280px);
+}
+
+.trail-speed-overlay.hidden {
+  display: none !important;
+}
+
+.trail-speed-label {
+  font-size: 0.72rem;
+  font-weight: 700;
+  color: var(--text);
+  flex: 1 1 100%;
+}
+
+.trail-speed-btns {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.trail-speed-btn {
+  border: 1px solid #475569;
+  border-radius: 10px;
+  padding: 8px 14px;
+  min-height: 44px;
+  min-width: 44px;
+  font-size: 0.85rem;
+  font-weight: 600;
+  background: var(--surface);
+  color: var(--text);
+  cursor: pointer;
+}
+
+.trail-speed-btn.active {
+  border-color: #4ade80;
+  background: rgba(74, 222, 128, 0.15);
+  color: #bbf7d0;
+}
+
+body.trail-mode-on.route-mode-on .route-controls:not(.hidden) {
+  position: absolute;
+  z-index: 1100;
+  left: calc(10px + env(safe-area-inset-left, 0px));
+  bottom: calc(min(220px, 22dvh) + 24px + env(safe-area-inset-bottom, 0px));
+  right: auto;
+  top: auto;
+  max-width: min(calc(100% - min(320px, 36vw) - 28px), 320px);
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: 12px;
+  background: rgba(30, 41, 59, 0.94);
+  border: 1px solid rgba(148, 163, 184, 0.35);
+  box-shadow: 0 2px 12px rgba(0, 0, 0, 0.4);
+  pointer-events: auto;
+}
+
+body.trail-mode-on .move-hud {
+  z-index: 1105;
+}
+
+@media (max-width: 520px) {
+  #viewMap.trail-mode .map-street-wrap {
+    width: 36vw;
+    height: 22dvh;
+  }
+
+  .trail-status-overlay {
+    right: calc(36vw + 20px + env(safe-area-inset-right, 0px));
+    max-width: calc(100% - 36vw - 28px);
+  }
+
+  body.trail-mode-on.route-mode-on .route-controls:not(.hidden) {
+    max-width: calc(100% - 36vw - 20px);
+    bottom: calc(22dvh + 20px + env(safe-area-inset-bottom, 0px));
+  }
 }
 
 .route-controls {
@@ -1637,63 +1796,48 @@ body.fs-map.route-mode-on .route-controls.hidden {
 }
 
 body.fs-map #viewMap.trail-mode {
-  display: flex !important;
-  flex-direction: column;
+  position: fixed !important;
+  inset: 0;
+  width: 100%;
   height: 100dvh;
   max-height: 100dvh;
+  min-height: 100dvh;
   overflow: hidden;
 }
 
+body.fs-map #viewMap.trail-mode .trail-street-bar:not(.hidden) {
+  display: block !important;
+  position: fixed;
+  inset: 0;
+  z-index: 600;
+}
+
+body.fs-map #viewMap.trail-mode .trail-photo-stage {
+  min-height: 100dvh;
+}
+
 body.fs-map #viewMap.trail-mode .map-street-wrap {
-  position: relative;
-  inset: auto;
-  flex: 1 1 55%;
-  min-height: 0;
-  height: auto;
-}
-
-body.fs-map #viewMap.trail-mode #map,
-body.fs-map #viewMap.trail-mode #map3d {
-  min-height: 0 !important;
-  height: 100% !important;
-}
-
-body.fs-map #viewMap.trail-mode .trail-street-bar {
-  display: flex !important;
-  flex-direction: column;
-  flex: 0 0 min(42dvh, 45%);
-  margin: 0;
-  border-radius: 0;
-  border-left: none;
-  border-right: none;
-  border-bottom: none;
-  max-height: 45dvh;
-}
-
-body.fs-map #viewMap.trail-mode .trail-street-bar.hidden {
-  display: none !important;
-}
-
-body.fs-map #viewMap.trail-mode .trail-street-images {
-  flex: 1 1 auto;
-  min-height: 120px;
-  height: auto;
-  max-height: none;
+  position: fixed;
+  z-index: 720;
 }
 
 body.fs-map.trail-mode-on .dpad,
-body.fs-map.trail-mode-on .nearby-panel {
+body.fs-map.trail-mode-on .nearby-panel,
+body.fs-map.trail-mode-on .move-speed-block {
   display: none !important;
 }
 
-body.fs-map.trail-mode-on .move-speed-block {
-  bottom: calc(8px + env(safe-area-inset-bottom, 0px) + min(42dvh, 45%) * 0.02);
-  z-index: 1180;
+body.fs-map.trail-mode-on.route-mode-on .route-controls:not(.hidden) {
+  position: fixed;
+  z-index: 1100;
 }
 
-body.fs-map.trail-mode-on .route-controls {
-  top: auto;
-  bottom: calc(min(42dvh, 45%) + 56px + env(safe-area-inset-bottom, 0px));
-  max-height: 28dvh;
-  overflow: auto;
+body.fs-map.trail-mode-on .trail-speed-overlay:not(.hidden) {
+  position: fixed;
+  z-index: 1105;
+}
+
+body.fs-map.trail-mode-on .trail-status-overlay {
+  position: fixed;
+  z-index: 605;
 }
