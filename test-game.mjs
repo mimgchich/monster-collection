@@ -155,6 +155,13 @@ import {
   WALK_STRIDE_M,
   WALK_STEP_REFRACTORY_MS,
   WALK_SENSITIVITY_STORAGE_KEY,
+  WALK_STEP_LENGTH_STORAGE_KEY,
+  WALK_FACING_PAUSE_MS,
+  normalizeWalkStepLengthM,
+  computeWalkRouteAdvanceFromSteps,
+  applyOneWalkStepToRoute,
+  evaluateWalkTrailAdvanceGate,
+  isWalkFacingForward,
   POSE_L_ANKLE,
   POSE_R_ANKLE,
 } from './game.js';
@@ -1062,8 +1069,10 @@ assert(
   'Asakusa 結構化 Nominatim 參數',
 );
 
-assert(appJsSource.includes('走路測試版（1/2）'), 'app.js 含新版本標記');
-assert(appJsSource.includes("ASSET_V = '20270102-23'"), 'app.js ASSET_V 20270102-23');
+assert(appJsSource.includes('在家走路版（1/2）'), 'app.js 含新版本標記');
+assert(appJsSource.includes("ASSET_V = '20270102-24'"), 'app.js ASSET_V 20270102-24');
+assert(appJsSource.includes('btnTrailHomeWalk') && appJsSource.includes('toggleTrailHomeWalk'), 'app.js 步道在家走路');
+assert(appJsSource.includes('WALK_STEP_LENGTH_STORAGE_KEY'), 'app.js 每步距離 storage');
 assert(appJsSource.includes('btnWalkTestOpen') && appJsSource.includes('startWalkTestCamera'), 'app.js 走路測試');
 assert(
   appJsSource.includes('WALK_SENSITIVITY_STORAGE_KEY') &&
@@ -1104,8 +1113,10 @@ assert(
   appJsSource.includes('TRAIL_SPEED_STORAGE_KEY') || appJsSource.includes(TRAIL_SPEED_STORAGE_KEY),
   'app.js trail speed key',
 );
-assert(indexHtml.includes('走路測試版（1/2）'), 'index.html 含版本標記');
-assert(indexHtml.includes('20270102-23'), 'index.html 靜態資源 v=20270102-23');
+assert(indexHtml.includes('在家走路版（1/2）'), 'index.html 含版本標記');
+assert(indexHtml.includes('20270102-24'), 'index.html 靜態資源 v=20270102-24');
+assert(indexHtml.includes('id="btnTrailHomeWalk"'), 'index 在家走路按鈕');
+assert(indexHtml.includes('id="trailWalkPreview"'), 'index 步道鏡頭預覽');
 assert(indexHtml.includes('id="walkTestPanel"'), 'index 走路測試面板');
 assert(indexHtml.includes('id="btnWalkCameraStart"'), 'index 走路開啟攝影機');
 assert(indexHtml.includes('id="walkSensitivity"'), 'index 走路靈敏度');
@@ -1784,6 +1795,49 @@ feedMarchSequence(lowThrDet, 6, 100, 0.014);
 assert(highThrDet.stats(4000).steps < lowThrDet.stats(4000).steps, '高門檻較不易計步、低門檻較靈敏');
 
 assert(WALK_SENSITIVITY_STORAGE_KEY === 'monster-walk-sensitivity-v1', '走路靈敏度 storage key');
+assert(WALK_STEP_LENGTH_STORAGE_KEY === 'monster-walk-step-length-v1', '每步距離 storage key');
+
+assert(normalizeWalkStepLengthM(0.33) === 0.4, '步長下限 0.4');
+assert(normalizeWalkStepLengthM(1.2) === 1.0, '步長上限 1.0');
+assert(normalizeWalkStepLengthM(0.67) === 0.65, '步長 0.05 刻度');
+
+const adv10 = computeWalkRouteAdvanceFromSteps(10, 0.65, 100, 1000);
+assert(Math.abs(adv10.advancedM - 6.5) < 1e-6 && adv10.routeDoneM === 106.5, '十步推進 6.5m');
+const advEnd = computeWalkRouteAdvanceFromSteps(100, 0.65, 990, 1000);
+assert(advEnd.routeDoneM === 1000 && advEnd.atEnd, '步進夾在路線終點');
+const oneStep = applyOneWalkStepToRoute(50, 200, 0.8);
+assert(Math.abs(oneStep.routeDoneM - 50.8) < 1e-6 && Math.abs(oneStep.advancedM - 0.8) < 1e-6, '單步 0.8m');
+
+const cadWalk = 90;
+const spdCustom = walkEstimateSpeedKmh(cadWalk, 0.8);
+assert(Math.abs(spdCustom - (cadWalk / 60) * 0.8 * 3.6) < 0.02, '自訂步長估速');
+
+assert(isWalkFacingForward('面向鏡頭') && !isWalkFacingForward('側身'), '面向判斷');
+
+let badSince = null;
+const t0 = 10_000;
+let g0 = evaluateWalkTrailAdvanceGate({
+  facingLabel: '向左轉',
+  feetVisible: true,
+  badFacingSinceMs: badSince,
+  nowMs: t0,
+});
+badSince = g0.badFacingSinceMs;
+assert(g0.advanceAllowed && g0.badFacingSinceMs === t0, '側身未滿 2 秒仍可推進');
+const g1 = evaluateWalkTrailAdvanceGate({
+  facingLabel: '向左轉',
+  feetVisible: true,
+  badFacingSinceMs: badSince,
+  nowMs: t0 + WALK_FACING_PAUSE_MS,
+});
+assert(!g1.advanceAllowed && g1.pauseReason === 'facing', '側身逾 2 秒暫停推進');
+const gFeet = evaluateWalkTrailAdvanceGate({
+  facingLabel: '面向鏡頭',
+  feetVisible: false,
+  badFacingSinceMs: null,
+  nowMs: t0,
+});
+assert(!gFeet.advanceAllowed && gFeet.pauseReason === 'feet', '雙腳不可見暫停推進');
 
 if (failed) {
   console.error(`\n${failed} 項測試失敗`);

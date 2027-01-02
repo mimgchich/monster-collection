@@ -3348,8 +3348,14 @@ export function formatCameraRecordCoordsLine(entry) {
 // --- 走路測試（原地踏步計步）---
 
 export const WALK_SENSITIVITY_STORAGE_KEY = 'monster-walk-sensitivity-v1';
+export const WALK_STEP_LENGTH_STORAGE_KEY = 'monster-walk-step-length-v1';
 export const WALK_DEFAULT_LIFT_PCT = 4;
 export const WALK_STRIDE_M = 0.65;
+export const WALK_STEP_LENGTH_MIN_M = 0.4;
+export const WALK_STEP_LENGTH_MAX_M = 1.0;
+export const WALK_STEP_LENGTH_STEP_M = 0.05;
+export const WALK_FACING_PAUSE_MS = 2000;
+export const WALK_FORWARD_FACING_LABEL = '面向鏡頭';
 export const WALK_STEP_REFRACTORY_MS = 280;
 export const WALK_CADENCE_IDLE_MS = 2500;
 export const WALK_CADENCE_MAX_STEPS = 8;
@@ -3445,9 +3451,125 @@ export function walkCadenceSpm(stepTimesMs, tMs) {
  * @param {number} cadenceSpm
  * @returns {number}
  */
-export function walkEstimateSpeedKmh(cadenceSpm) {
+/**
+ * @param {number} cadenceSpm
+ * @param {number} [stepLengthM]
+ * @returns {number}
+ */
+export function walkEstimateSpeedKmh(cadenceSpm, stepLengthM = WALK_STRIDE_M) {
   if (!Number.isFinite(cadenceSpm) || cadenceSpm <= 0) return 0;
-  return (cadenceSpm / 60) * WALK_STRIDE_M * 3.6;
+  const stride = normalizeWalkStepLengthM(stepLengthM);
+  return (cadenceSpm / 60) * stride * 3.6;
+}
+
+/**
+ * @param {number} v
+ * @returns {number}
+ */
+export function normalizeWalkStepLengthM(v) {
+  const n = Number(v);
+  if (!Number.isFinite(n)) return WALK_STRIDE_M;
+  const clamped = Math.max(WALK_STEP_LENGTH_MIN_M, Math.min(WALK_STEP_LENGTH_MAX_M, n));
+  const steps = Math.round(clamped / WALK_STEP_LENGTH_STEP_M);
+  return Math.round(steps * WALK_STEP_LENGTH_STEP_M * 100) / 100;
+}
+
+/**
+ * @param {string} facingLabel
+ * @returns {boolean}
+ */
+export function isWalkFacingForward(facingLabel) {
+  return facingLabel === WALK_FORWARD_FACING_LABEL;
+}
+
+/**
+ * @param {Array<{visibility?:number}>|null|undefined} landmarks
+ * @param {number} [ankleVisMin]
+ * @returns {boolean}
+ */
+export function walkFeetVisibleInFrame(landmarks, ankleVisMin = 0.35) {
+  if (!landmarks?.length || landmarks.length < 29) return false;
+  const ls = landmarks[POSE_L_SHOULDER];
+  const rs = landmarks[POSE_R_SHOULDER];
+  const la = landmarks[POSE_L_ANKLE];
+  const ra = landmarks[POSE_R_ANKLE];
+  if (!ls || !rs || !la || !ra) return false;
+  if ((ls.visibility ?? 0) < 0.25 || (rs.visibility ?? 0) < 0.25) return false;
+  return (la.visibility ?? 0) >= ankleVisMin && (ra.visibility ?? 0) >= ankleVisMin;
+}
+
+/**
+ * 將步伐換算為沿路線前進距離（夾在路線終點）。
+ * @param {number} steps
+ * @param {number} stepLengthM
+ * @param {number} routeDoneM
+ * @param {number} routeTotalM
+ */
+export function computeWalkRouteAdvanceFromSteps(steps, stepLengthM, routeDoneM, routeTotalM) {
+  const n = Math.max(0, Math.floor(Number(steps)) || 0);
+  const len = normalizeWalkStepLengthM(stepLengthM);
+  const deltaM = n * len;
+  const prev = Number(routeDoneM) || 0;
+  const total = Math.max(0, Number(routeTotalM) || 0);
+  const next = Math.max(0, Math.min(total, prev + deltaM));
+  return {
+    routeDoneM: next,
+    advancedM: next - prev,
+    deltaRequestedM: deltaM,
+    atEnd: total > 0 && next >= total - 0.5,
+  };
+}
+
+/**
+ * 單步前進（步道在家走路）。
+ * @param {number} stepLengthM
+ * @param {number} routeDoneM
+ * @param {number} routeTotalM
+ */
+export function applyOneWalkStepToRoute(routeDoneM, routeTotalM, stepLengthM) {
+  return computeWalkRouteAdvanceFromSteps(1, stepLengthM, routeDoneM, routeTotalM);
+}
+
+/**
+ * 面向／雙腳可見度決定是否推進路線（純邏輯，供 UI 與測試）。
+ * 步伐仍可由偵測器累計，但 advanceAllowed 為 false 時不呼叫 advanceRouteDistance。
+ * @param {{facingLabel:string, feetVisible:boolean, badFacingSinceMs:number|null, nowMs:number, facingHoldMs?:number}} p
+ */
+export function evaluateWalkTrailAdvanceGate(p) {
+  const nowMs = p.nowMs;
+  const holdMs = p.facingHoldMs ?? WALK_FACING_PAUSE_MS;
+  if (!p.feetVisible) {
+    return {
+      advanceAllowed: false,
+      pauseReason: 'feet',
+      badFacingSinceMs: null,
+      statusHint: '請全身入鏡（看得到雙腳）・步伐不推進路線',
+    };
+  }
+  if (!isWalkFacingForward(p.facingLabel)) {
+    const since = p.badFacingSinceMs ?? nowMs;
+    const elapsed = nowMs - since;
+    if (elapsed >= holdMs) {
+      return {
+        advanceAllowed: false,
+        pauseReason: 'facing',
+        badFacingSinceMs: since,
+        statusHint: '轉回面向鏡頭繼續・步伐不推進路線',
+      };
+    }
+    return {
+      advanceAllowed: true,
+      pauseReason: null,
+      badFacingSinceMs: since,
+      statusHint: '',
+    };
+  }
+  return {
+    advanceAllowed: true,
+    pauseReason: null,
+    badFacingSinceMs: null,
+    statusHint: '',
+  };
 }
 
 /**

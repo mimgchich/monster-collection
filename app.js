@@ -112,18 +112,24 @@ import {
   formatCameraRecordCoordsLine,
   createWalkStepDetector,
   WALK_SENSITIVITY_STORAGE_KEY,
+  WALK_STEP_LENGTH_STORAGE_KEY,
   WALK_DEFAULT_LIFT_PCT,
+  normalizeWalkStepLengthM,
+  walkEstimateSpeedKmh,
+  walkFeetVisibleInFrame,
+  evaluateWalkTrailAdvanceGate,
+  classifyBodyFacing,
   POSE_L_ANKLE,
   POSE_R_ANKLE,
   POSE_L_KNEE,
   POSE_R_KNEE,
-} from './game.js?v=20270102-23';
+} from './game.js?v=20270102-24';
 
 const STORAGE_KEY = 'monster-satellite-v1';
 const MAPILLARY_TOKEN_KEY = 'monster-mapillary-token';
 const MOVE_SPEED_KEY = 'monster-move-speed-multiplier';
-const ASSET_V = '20270102-23';
-const VERSION_LABEL = '走路測試版（1/2）';
+const ASSET_V = '20270102-24';
+const VERSION_LABEL = '在家走路版（1/2）';
 
 const WALK_VISION_PKG = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14';
 const WALK_POSE_MODEL_URL =
@@ -1342,6 +1348,14 @@ function syncTrailSpeedButtons() {
 function syncTrailModeChrome() {
   const on = trailStreetActive && routeMode === 'trail';
   $('trailSpeedOverlay')?.classList.toggle('hidden', !on);
+  const walkBtn = $('btnTrailHomeWalk');
+  if (walkBtn) {
+    walkBtn.classList.toggle('hidden', !on);
+    walkBtn.classList.toggle('active', trailHomeWalkActive);
+    walkBtn.setAttribute('aria-pressed', trailHomeWalkActive ? 'true' : 'false');
+    walkBtn.textContent = trailHomeWalkActive ? '🚶 關閉在家走路' : '🚶 在家走路';
+  }
+  $('trailHomeWalkPanel')?.classList.toggle('hidden', !trailHomeWalkActive);
 }
 
 function rebuildTrailPhotoListForPosition() {
@@ -1416,6 +1430,7 @@ function setTrailStreetMetaFromEntry(entry) {
 
 function trailStatusPhotoLine() {
   const base = `路線附近 ${trailPhotoList.length} 張（${TRAIL_PHOTO_MAX_LATERAL_M}公尺內）`;
+  if (trailHomeWalkActive) return `${base}・🚶 在家走路（依步伐推進）`;
   if (!routePlaying) return `${base}・已暫停，照片停在目前位置`;
   return base;
 }
@@ -1745,6 +1760,7 @@ function resumeTrailStreetAfterNav() {
 }
 
 function stopTrailStreetUi() {
+  stopTrailHomeWalk('已離開步道');
   trailStreetActive = false;
   clearTrailPhotoDwellTimer();
   trailPrefetchRunning = false;
@@ -3708,6 +3724,16 @@ let walkStepFlashUntil = 0;
 
 let walkLiftThreshold = WALK_DEFAULT_LIFT_PCT;
 const walkStepDetector = createWalkStepDetector({ liftThreshold: walkLiftThreshold });
+const trailWalkStepDetector = createWalkStepDetector({ liftThreshold: walkLiftThreshold });
+let trailHomeWalkActive = false;
+let trailWalkStepLengthM = normalizeWalkStepLengthM(0.65);
+let trailWalkBadFacingSinceMs = null;
+let trailWalkSessionDistM = 0;
+/** @type {'L'|'R'|null} */
+let trailWalkStepFlashSide = null;
+let trailWalkStepFlashUntil = 0;
+/** @type {'test'|'trail'|null} */
+let walkCameraMode = null;
 
 const WALK_POSE_CONNECTIONS = [
   [11, 12],
@@ -3735,10 +3761,32 @@ function loadWalkSensitivityFromStorage() {
     /* ignore */
   }
   walkStepDetector.setLiftThreshold(walkLiftThreshold);
+  trailWalkStepDetector.setLiftThreshold(walkLiftThreshold);
   const slider = $('walkSensitivity');
   const valEl = $('walkSensitivityVal');
   if (slider) slider.value = String(walkLiftThreshold);
   if (valEl) valEl.textContent = String(walkLiftThreshold);
+}
+
+function loadTrailWalkStepLengthFromStorage() {
+  try {
+    const raw = localStorage.getItem(WALK_STEP_LENGTH_STORAGE_KEY);
+    if (raw != null) trailWalkStepLengthM = normalizeWalkStepLengthM(raw);
+  } catch {
+    /* ignore */
+  }
+  const slider = $('trailWalkStepLen');
+  const valEl = $('trailWalkStepLenVal');
+  if (slider) slider.value = String(trailWalkStepLengthM);
+  if (valEl) valEl.textContent = trailWalkStepLengthM.toFixed(2);
+}
+
+function saveTrailWalkStepLengthToStorage(v) {
+  try {
+    localStorage.setItem(WALK_STEP_LENGTH_STORAGE_KEY, String(v));
+  } catch {
+    /* ignore */
+  }
 }
 
 function saveWalkSensitivityToStorage(v) {
@@ -3782,14 +3830,14 @@ function renderWalkStats(tMs) {
 }
 
 function walkPoseVisible(landmarks) {
-  if (!landmarks?.length) return false;
-  const ls = landmarks[11];
-  const rs = landmarks[12];
-  const la = landmarks[POSE_L_ANKLE];
-  const ra = landmarks[POSE_R_ANKLE];
-  if (!ls || !rs || !la || !ra) return false;
-  if ((ls.visibility ?? 0) < 0.25 || (rs.visibility ?? 0) < 0.25) return false;
-  return (la.visibility ?? 0) >= WALK_ANKLE_VIS_MIN && (ra.visibility ?? 0) >= WALK_ANKLE_VIS_MIN;
+  return walkFeetVisibleInFrame(landmarks, WALK_ANKLE_VIS_MIN);
+}
+
+function getWalkVideoCanvasForMode(mode) {
+  if (mode === 'trail') {
+    return { video: $('trailWalkVideo'), canvas: $('trailWalkCanvas') };
+  }
+  return { video: $('walkVideo'), canvas: $('walkCanvas') };
 }
 
 function walkLandmarkCanvasPoint(lm, video, canvas) {
@@ -3808,7 +3856,7 @@ function walkLandmarkCanvasPoint(lm, video, canvas) {
   };
 }
 
-function drawWalkPoseOverlay(landmarks, video, canvas, nowMs) {
+function drawWalkPoseOverlay(landmarks, video, canvas, nowMs, flashOpts) {
   const ctx = canvas.getContext('2d');
   if (!ctx || !landmarks?.length) return;
   const dpr = window.devicePixelRatio || 1;
@@ -3840,7 +3888,16 @@ function drawWalkPoseOverlay(landmarks, video, canvas, nowMs) {
     ctx.stroke();
   }
 
-  const flash = walkStepFlashUntil > nowMs ? walkStepFlashSide : null;
+  const flashSide = flashOpts?.flashSide;
+  const flashUntil = flashOpts?.flashUntil ?? 0;
+  const flash =
+    flashSide != null
+      ? flashUntil > nowMs
+        ? flashSide
+        : null
+      : walkStepFlashUntil > nowMs
+        ? walkStepFlashSide
+        : null;
   const drawDot = (i, fill, radius) => {
     const p = joint(i);
     if (!p) return;
@@ -3939,34 +3996,209 @@ function stopWalkMediaTracks() {
     walkMediaStream.getTracks().forEach((t) => t.stop());
     walkMediaStream = null;
   }
-  const video = $('walkVideo');
-  if (video) {
-    video.srcObject = null;
+  for (const id of ['walkVideo', 'trailWalkVideo']) {
+    const video = $(id);
+    if (video) video.srcObject = null;
   }
   clearWalkCanvas();
+  clearTrailWalkCanvas();
 }
 
-function stopWalkTestCamera(statusMsg) {
+function clearTrailWalkCanvas() {
+  const canvas = $('trailWalkCanvas');
+  const ctx = canvas?.getContext('2d');
+  if (!ctx || !canvas) return;
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+}
+
+function stopWalkCameraCore() {
   cancelWalkDetectLoop();
   stopWalkMediaTracks();
   walkCameraActive = false;
   walkCameraStarting = false;
+  walkCameraMode = null;
   walkLastVideoDetectMs = 0;
   clearWalkModelLoadTicker();
+  $('trailWalkPreview')?.classList.add('hidden');
+}
+
+function stopWalkTestCamera(statusMsg) {
+  if (walkCameraMode === 'trail') return;
+  stopWalkCameraCore();
   syncWalkCameraButtons();
-  if (statusMsg) setWalkStatus(statusMsg);
-  if (!statusMsg && !walkCameraActive) {
-    setWalkStatus('尚未開啟攝影機');
-    setWalkDetectState('未開啟');
-  } else if (statusMsg?.includes('停止') || statusMsg?.includes('關閉') || statusMsg?.includes('離開')) {
-    setWalkDetectState('已停止');
+  {
+    if (statusMsg) setWalkStatus(statusMsg);
+    if (!statusMsg) {
+      setWalkStatus('尚未開啟攝影機');
+      setWalkDetectState('未開啟');
+    } else if (statusMsg.includes('停止') || statusMsg.includes('關閉') || statusMsg.includes('離開')) {
+      setWalkDetectState('已停止');
+    }
   }
+}
+
+function setTrailWalkStatus(text) {
+  const el = $('trailWalkStatus');
+  if (el) el.textContent = text || '—';
+}
+
+function renderTrailWalkStats(tMs) {
+  const s = trailWalkStepDetector.stats(tMs);
+  const stepEl = $('trailWalkSteps');
+  if (stepEl) stepEl.textContent = String(s.steps);
+  const cadEl = $('trailWalkCadence');
+  if (cadEl) cadEl.textContent = String(Math.round(s.cadenceSpm));
+  const spd = walkEstimateSpeedKmh(s.cadenceSpm, trailWalkStepLengthM);
+  const spdEl = $('trailWalkSpeed');
+  if (spdEl) spdEl.textContent = spd.toFixed(1);
+  const distEl = $('trailWalkDist');
+  if (distEl) distEl.textContent = String(Math.round(trailWalkSessionDistM));
+}
+
+function resetTrailWalkSessionStats() {
+  trailWalkStepDetector.reset();
+  trailWalkBadFacingSinceMs = null;
+  trailWalkSessionDistM = 0;
+  trailWalkStepFlashSide = null;
+  trailWalkStepFlashUntil = 0;
+  renderTrailWalkStats(Date.now());
+}
+
+function stopTrailHomeWalk(reason) {
+  if (!trailHomeWalkActive && walkCameraMode !== 'trail') return;
+  const had = trailHomeWalkActive;
+  trailHomeWalkActive = false;
+  if (walkCameraMode === 'trail') {
+    stopWalkCameraCore();
+  }
+  resetTrailWalkSessionStats();
+  setTrailWalkStatus('—');
+  syncTrailModeChrome();
+  if (had && trailStreetActive && trailPhotoList.length) {
+    setTrailStreetStatus(trailStatusPhotoLine());
+  }
+  if (reason && had) setStatus('routeStatus', reason);
+}
+
+function onTrailWalkStepLengthChange() {
+  const slider = $('trailWalkStepLen');
+  if (!slider) return;
+  const n = normalizeWalkStepLengthM(slider.value);
+  trailWalkStepLengthM = n;
+  slider.value = String(n);
+  saveTrailWalkStepLengthToStorage(n);
+  const valEl = $('trailWalkStepLenVal');
+  if (valEl) valEl.textContent = n.toFixed(2);
+  renderTrailWalkStats(Date.now());
+}
+
+async function startTrailWalkCamera() {
+  if (walkCameraActive || walkCameraStarting) return;
+  const { video } = getWalkVideoCanvasForMode('trail');
+  if (!video) return;
+  walkCameraStarting = true;
+  walkCameraMode = 'trail';
+  setTrailWalkStatus('正在請求攝影機權限…');
+
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({
+      audio: false,
+      video: { facingMode: 'user', width: { ideal: 1280 }, height: { ideal: 720 } },
+    });
+    walkMediaStream = stream;
+    video.srcObject = stream;
+    await video.play();
+    $('trailWalkPreview')?.classList.remove('hidden');
+
+    setTrailWalkStatus('載入姿勢模型…');
+    await ensureWalkPoseLandmarker();
+
+    walkCameraActive = true;
+    walkCameraStarting = false;
+    walkLastVideoDetectMs = 0;
+    setTrailWalkStatus('踏步即可推進路線；停下則暫停推進');
+    cancelWalkDetectLoop();
+    walkDetectRaf = requestAnimationFrame(walkDetectLoop);
+  } catch (err) {
+    stopWalkCameraCore();
+    trailHomeWalkActive = false;
+    syncTrailModeChrome();
+    if (!walkPoseLandmarker) walkPoseLoadPromise = null;
+    const msg = err instanceof Error ? err.message : String(err);
+    setTrailWalkStatus(`攝影機失敗：${msg}`);
+    setStatus('routeStatus', '在家走路需要相機權限，請允許後再試。');
+  }
+}
+
+async function toggleTrailHomeWalk() {
+  if (!routeActive || routeMode !== 'trail' || !trailStreetActive) return;
+  if (trailHomeWalkActive) {
+    stopTrailHomeWalk('已關閉在家走路，路線維持暫停（可手動前進或再開自動）。');
+    return;
+  }
+  if (walkCameraActive && walkCameraMode === 'test') {
+    stopWalkTestCamera('已切換至步道在家走路，測試攝影機已停止');
+  }
+  routePlaying = false;
+  updateRoutePlayPauseUi();
+  clearTrailPhotoDwellTimer();
+  if (trailPhotoList.length) setTrailStreetStatus(trailStatusPhotoLine());
+
+  trailHomeWalkActive = true;
+  resetTrailWalkSessionStats();
+  syncTrailModeChrome();
+  await startTrailWalkCamera();
+}
+
+function onTrailHomeWalkFrame(landmarks, video, canvas, nowMs) {
+  const feetOk = walkPoseVisible(landmarks);
+  const facing = classifyBodyFacing(landmarks);
+  const gate = evaluateWalkTrailAdvanceGate({
+    facingLabel: facing.label,
+    feetVisible: feetOk,
+    badFacingSinceMs: trailWalkBadFacingSinceMs,
+    nowMs,
+  });
+  trailWalkBadFacingSinceMs = gate.badFacingSinceMs;
+
+  let detectLabel = feetOk ? '偵測中' : '請全身入鏡（看得到雙腳）';
+  if (gate.statusHint) detectLabel = gate.statusHint;
+  else if (feetOk && gate.advanceAllowed) detectLabel = '偵測中・步伐推進路線';
+
+  if (!feetOk) {
+    drawWalkPoseOverlay(landmarks, video, canvas, nowMs, {
+      flashSide: null,
+      flashUntil: 0,
+    });
+    renderTrailWalkStats(nowMs);
+    setTrailWalkStatus(detectLabel);
+    return;
+  }
+
+  const evt = trailWalkStepDetector.pushFrame({ tMs: nowMs, landmarks });
+  if (evt && gate.advanceAllowed) {
+    trailWalkStepFlashSide = evt.side;
+    trailWalkStepFlashUntil = nowMs + 320;
+    const before = routeDoneM;
+    advanceRouteDistance(trailWalkStepLengthM);
+    trailWalkSessionDistM += Math.max(0, routeDoneM - before);
+  } else if (evt && !gate.advanceAllowed) {
+    trailWalkStepFlashSide = evt.side;
+    trailWalkStepFlashUntil = nowMs + 320;
+  }
+
+  drawWalkPoseOverlay(landmarks, video, canvas, nowMs, {
+    flashSide: trailWalkStepFlashUntil > nowMs ? trailWalkStepFlashSide : null,
+    flashUntil: trailWalkStepFlashUntil,
+  });
+  renderTrailWalkStats(nowMs);
+  setTrailWalkStatus(detectLabel);
 }
 
 function walkDetectLoop() {
   if (!walkCameraActive) return;
-  const video = $('walkVideo');
-  const canvas = $('walkCanvas');
+  const mode = walkCameraMode ?? 'test';
+  const { video, canvas } = getWalkVideoCanvasForMode(mode);
   if (!video || !canvas || !walkPoseLandmarker) {
     walkDetectRaf = requestAnimationFrame(walkDetectLoop);
     return;
@@ -3979,7 +4211,9 @@ function walkDetectLoop() {
     const landmarks = result.landmarks?.[0];
     const nowMs = Date.now();
 
-    if (!walkPoseVisible(landmarks)) {
+    if (mode === 'trail') {
+      onTrailHomeWalkFrame(landmarks, video, canvas, nowMs);
+    } else if (!walkPoseVisible(landmarks)) {
       setWalkDetectState('請全身入鏡（看得到雙腳）');
       drawWalkPoseOverlay(landmarks, video, canvas, nowMs);
       renderWalkStats(nowMs);
@@ -3999,9 +4233,13 @@ function walkDetectLoop() {
 
 async function startWalkTestCamera() {
   if (walkCameraActive || walkCameraStarting) return;
+  if (trailHomeWalkActive) {
+    stopTrailHomeWalk('已開啟走路測試，步道在家走路已關閉');
+  }
   const video = $('walkVideo');
   if (!video) return;
   walkCameraStarting = true;
+  walkCameraMode = 'test';
   syncWalkCameraButtons();
   setWalkStatus('正在請求攝影機權限…');
   setWalkDetectState('啟動中');
@@ -4061,6 +4299,7 @@ function onWalkSensitivityChange() {
   if (!Number.isFinite(n)) return;
   walkLiftThreshold = n;
   walkStepDetector.setLiftThreshold(n);
+  trailWalkStepDetector.setLiftThreshold(n);
   saveWalkSensitivityToStorage(n);
   const valEl = $('walkSensitivityVal');
   if (valEl) valEl.textContent = String(n);
@@ -5046,6 +5285,7 @@ function gameLoop(ts) {
       let dir = routeHoldDir;
       if (!dir) dir = movementRouteDirectionFromKeys(keysDown);
       const moving = routePlaying || dir !== 0;
+      const trailWalkBlocksAuto = trailHomeWalkActive && trailStreetActive && routeMode === 'trail';
       if (moving) {
         isWalking = true;
         updateHudSpeed(routeHudSpeedKmh());
@@ -5053,7 +5293,7 @@ function gameLoop(ts) {
         onManualHighSpeedGeocodeState();
         const speed = routeSpeedMps(routeMode, moveSpeedMultiplier, trailKmh);
         let deltaM = 0;
-        if (routePlaying) deltaM += speed * dt;
+        if (routePlaying && !trailWalkBlocksAuto) deltaM += speed * dt;
         if (dir !== 0) deltaM += dir * speed * dt;
         if (deltaM !== 0) {
           const before = routeDoneM;
@@ -5473,6 +5713,7 @@ function bindUi() {
   $('btnWalkSensitivityReset')?.addEventListener('click', () => {
     walkLiftThreshold = WALK_DEFAULT_LIFT_PCT;
     walkStepDetector.setLiftThreshold(walkLiftThreshold);
+    trailWalkStepDetector.setLiftThreshold(walkLiftThreshold);
     saveWalkSensitivityToStorage(walkLiftThreshold);
     const slider = $('walkSensitivity');
     if (slider) slider.value = String(WALK_DEFAULT_LIFT_PCT);
@@ -5489,8 +5730,15 @@ function bindUi() {
   $('routeEnd')?.addEventListener('keydown', (e) => {
     if (e.key === 'Enter') onRoutePlan();
   });
+  $('btnTrailHomeWalk')?.addEventListener('click', () => {
+    void toggleTrailHomeWalk();
+  });
+  $('trailWalkStepLen')?.addEventListener('input', () => onTrailWalkStepLengthChange());
   $('routePlayPause')?.addEventListener('click', () => {
     if (!routeActive) return;
+    if (trailHomeWalkActive) {
+      stopTrailHomeWalk('已切換為自動／手動模式，在家走路已關閉');
+    }
     routePlaying = !routePlaying;
     updateRoutePlayPauseUi();
     if (routeMode === 'trail' && trailStreetActive) {
@@ -5573,6 +5821,7 @@ function bindUi() {
 function init() {
   $('versionTag').textContent = VERSION_LABEL;
   loadWalkSensitivityFromStorage();
+  loadTrailWalkStepLengthFromStorage();
   loadTrailRecordsFromStorage();
   loadCameraRecordsFromStorage();
   syncFullscreenButtonLabel();
