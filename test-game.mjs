@@ -985,8 +985,32 @@ assert(nominatimSearchVariants('羅東火車站').length <= 3, '地標不產生�
 assert(nominatimSearchVariants('Tokyo').length === 1, '國外單一 variant');
 assert(!nominatimSearchVariants('Tokyo')[0].q?.includes('台灣'), '國外 variant 不補台灣');
 
-assert(appJsSource.includes('步道照片跟隨版（1/2）'), 'app.js 含新版本標記');
-assert(appJsSource.includes("ASSET_V = '20270102-11'"), 'app.js ASSET_V 20270102-11');
+const jpKiyokawa = nominatimSearchVariants(
+  '1-chōme-35-9 Kiyokawa, Taito City, Tokyo 111-0022日本',
+);
+const jpKiyokawaQ = jpKiyokawa.map((v) => v.q).filter(Boolean).join('|');
+assert(jpKiyokawa.length > 1 && jpKiyokawa.length <= 8, '日本門牌地址多個 variant');
+assert(jpKiyokawaQ.includes('Kiyokawa') && jpKiyokawaQ.includes('Taito'), 'Kiyokawa 簡化變體');
+assert(
+  jpKiyokawa.filter((v) => v.q).filter((v) => !/\d{3}-\d{4}/.test(v.q)).length >= 2,
+  'Kiyokawa 多數 variant 無郵遞區號',
+);
+
+const jpAsakusa = nominatimSearchVariants('2 Chome-3-1 Asakusa, Taito City, Tokyo 111-0032日本');
+const jpAsakusaQ = jpAsakusa.map((v) => v.q).filter(Boolean).join('|');
+assert(jpAsakusa.length > 1 && jpAsakusa.length <= 8, 'Asakusa 日本地址多個 variant');
+assert(jpAsakusaQ.includes('Asakusa') && jpAsakusaQ.includes('Taito'), 'Asakusa 簡化變體');
+assert(
+  jpAsakusa.filter((v) => v.q).filter((v) => !/\d{3}-\d{4}/.test(v.q)).length >= 2,
+  'Asakusa 多數 variant 無郵遞區號',
+);
+assert(
+  jpAsakusa.some((v) => v.params?.street && v.params.state === 'Tokyo' && v.params.country === 'Japan'),
+  'Asakusa 結構化 Nominatim 參數',
+);
+
+assert(appJsSource.includes('日本地址版（1/2）'), 'app.js 含新版本標記');
+assert(appJsSource.includes("ASSET_V = '20270102-12'"), 'app.js ASSET_V 20270102-12');
 assert(appJsSource.includes('pickTrailPhotoForRouteDistance'), 'app.js 步道沿路選圖');
 assert(appJsSource.includes('已暫停，照片停在目前位置'), 'app.js 暫停照片文案');
 assert(appJsSource.includes('matchedVariant'), 'app.js geocode 回傳 matchedVariant');
@@ -1012,8 +1036,8 @@ assert(
   appJsSource.includes('TRAIL_SPEED_STORAGE_KEY') || appJsSource.includes(TRAIL_SPEED_STORAGE_KEY),
   'app.js trail speed key',
 );
-assert(indexHtml.includes('步道照片跟隨版（1/2）'), 'index.html 含版本標記');
-assert(indexHtml.includes('20270102-11'), 'index.html 靜態資源 v=20270102-11');
+assert(indexHtml.includes('日本地址版（1/2）'), 'index.html 含版本標記');
+assert(indexHtml.includes('20270102-12'), 'index.html 靜態資源 v=20270102-12');
 assert(indexHtml.includes('id="btnStreetTestTaipei101"'), 'index 台北101探測按鈕');
 assert(indexHtml.includes('id="streetProbeResult"'), 'index 探測結果區');
 assert(indexHtml.includes('id="trailStreetDebug"'), 'index 步道診斷列');

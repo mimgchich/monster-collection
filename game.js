@@ -1629,6 +1629,11 @@ export function routeStartUsesCurrentLocation(startCurrentChecked, rawStartValue
 export function nominatimRouteSearchQuery(query) {
   const s = String(query).trim();
   if (!s) return s;
+  if (isJapanStyleAddress(s)) {
+    const trimmed = s.replace(/日本\s*$/g, '').replace(/,?\s*Japan\s*$/i, '').trim();
+    if (/japan|日本/i.test(s)) return trimmed.endsWith(', Japan') ? trimmed : `${trimmed}, Japan`;
+    return trimmed;
+  }
   if (
     /機場|airport|paris|tokyo|osaka|seoul|beijing|shanghai|hong\s*kong|macau|singapore|usa|uk|france|japan|korea/i.test(
       s,
@@ -1640,6 +1645,262 @@ export function nominatimRouteSearchQuery(query) {
     return `${s}, 台灣`;
   }
   return s;
+}
+
+const JP_PREF_ROMaji =
+  /\b(tokyo|osaka|kyoto|hokkaido|kanagawa|chiba|saitama|aichi|hyogo|fukuoka|hokkaido|okinawa|nara|shiga|mie|gifu|ishikawa|toyama|fukui|yamanashi|nagano|niigata|yamagata|akita|iwate|miyagi|fukushima|ibaraki|tochigi|gunma|yamaguchi|shimane|tottori|okayama|hiroshima|kochi|ehime|kagawa|tokushima|saga|nagasaki|kumamoto|oita|miyazaki|kagoshima)\b/i;
+
+/**
+ * 是否為需產生多變體的日本地址（單純「Tokyo」等國外地標不算）
+ * @param {string} raw
+ */
+export function isJapanStyleAddress(raw) {
+  const s = String(raw).trim();
+  if (!s) return false;
+  if (/ch[oōō]me|丁目|〒/i.test(s)) return true;
+  if (/日本\s*$|,?\s*Japan\s*$/i.test(s)) return true;
+  if (/\b\d{3}-\d{4}\b/.test(s) && (JP_PREF_ROMaji.test(s) || /都|府|県|市|区|日本/.test(s))) return true;
+  if (/[\u3040-\u30ff\u4e00-\u9fff]/.test(s) && /都|府|県|市|区|町|丁目|日本/.test(s)) return true;
+  if (/,/.test(s) && JP_PREF_ROMaji.test(s) && /\b(city|ward|ku|prefecture)\b/i.test(s)) return true;
+  return false;
+}
+
+/**
+ * @param {string} query
+ */
+export function normalizeJapanAddressInput(query) {
+  let s = String(query).trim();
+  s = s.replace(/[０-９]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) - 0xfee0));
+  s = s.replace(/\u3000/g, ' ');
+  s = s.replace(/〒\s*/g, '');
+  s = s.replace(/\s+/g, ' ').trim();
+  return s;
+}
+
+/**
+ * @typedef {Object} JapanAddressParts
+ * @property {boolean} isJapanStyle
+ * @property {string|null} district
+ * @property {string|null} chomeNum
+ * @property {string|null} block
+ * @property {string|null} city
+ * @property {string|null} wardShort
+ * @property {string|null} prefecture
+ * @property {string|null} postalcode
+ * @property {string} workNormalized
+ */
+
+/**
+ * @param {string} query
+ * @returns {JapanAddressParts}
+ */
+export function parseJapanAddress(query) {
+  const workNormalized = normalizeJapanAddressInput(query);
+  const base = {
+    isJapanStyle: isJapanStyleAddress(query),
+    district: null,
+    chomeNum: null,
+    block: null,
+    city: null,
+    wardShort: null,
+    prefecture: null,
+    postalcode: null,
+    workNormalized,
+  };
+  if (!base.isJapanStyle) return base;
+
+  let work = workNormalized.replace(/日本\s*$/g, '').replace(/,?\s*Japan\s*$/gi, '').trim();
+  const postalM = work.match(/\b(\d{3}-\d{4})\b/);
+  const postalcode = postalM ? postalM[1] : null;
+  work = work.replace(/\b\d{3}-\d{4}\b/g, ' ').replace(/\s+/g, ' ').trim();
+
+  const segments = work
+    .split(',')
+    .map((seg) => seg.trim())
+    .filter(Boolean);
+
+  let district = null;
+  let chomeNum = null;
+  let block = null;
+  let city = null;
+  let prefecture = null;
+
+  const chomeLeadRe =
+    /^(\d+)[\s\-–—]*(?:ch[oōō]me|Chome|CHOME|丁目)[\s\-–—]*(\d+(?:[\-–—]\d+)*)\s*(.*)$/i;
+
+  if (segments.length >= 1) {
+    const first = segments[0];
+    const cm = first.match(chomeLeadRe);
+    if (cm) {
+      chomeNum = cm[1];
+      block = cm[2];
+      const tail = cm[3].trim();
+      district = tail || null;
+    } else {
+      const inline = first.match(
+        /^(.*?\b\d+[\s\-–—]*(?:ch[oōō]me|丁目)[\s\-–—]*\d+(?:[\-–—]\d+)*)\s*(.+)$/i,
+      );
+      if (inline) {
+        const cm2 = inline[1].match(chomeLeadRe);
+        if (cm2) {
+          chomeNum = cm2[1];
+          block = cm2[2];
+          district = inline[2].trim() || null;
+        } else {
+          district = first;
+        }
+      } else {
+        district = first;
+      }
+    }
+  }
+
+  if (segments.length >= 2) {
+    const last = segments[segments.length - 1];
+    if (JP_PREF_ROMaji.test(last) || /都|府|県/.test(last)) {
+      prefecture = last.trim();
+      if (segments.length >= 3) {
+        city = segments[segments.length - 2];
+      } else if (segments.length === 2 && !district) {
+        district = segments[0];
+      }
+    } else if (segments.length >= 2) {
+      city = segments[segments.length - 1];
+      if (segments.length >= 3) {
+        prefecture = segments[segments.length - 2];
+        city = segments[segments.length - 2];
+      }
+    }
+  }
+
+  if (segments.length >= 3 && !prefecture) {
+    prefecture = segments[segments.length - 1];
+    city = segments[segments.length - 2];
+  }
+
+  const wardShort = city
+    ? city
+        .replace(/\s*[-‑]?(?:ku|區|区)\s*$/i, '')
+        .replace(/\s*City\s*$/i, '')
+        .replace(/\s*Ward\s*$/i, '')
+        .trim()
+    : null;
+
+  return {
+    ...base,
+    district,
+    chomeNum,
+    block,
+    city,
+    wardShort,
+    prefecture,
+    postalcode,
+  };
+}
+
+/**
+ * @param {JapanAddressParts} parts
+ */
+function japanChomeSpaced(parts) {
+  if (!parts.chomeNum || !parts.block) return null;
+  const dist = parts.district ? ` ${parts.district}` : '';
+  return `${parts.chomeNum} Chome ${parts.block}${dist}`.trim();
+}
+
+/**
+ * @param {JapanAddressParts} parts
+ */
+function japanChomeHyphen(parts) {
+  if (!parts.chomeNum || !parts.block) return null;
+  const dist = parts.district ? ` ${parts.district}` : '';
+  return `${parts.chomeNum}-chome-${parts.block}${dist}`.trim();
+}
+
+/**
+ * @param {JapanAddressParts} parts
+ */
+function japanStreetParam(parts) {
+  if (parts.district && parts.chomeNum && parts.block) {
+    return `${parts.district} ${parts.chomeNum}-${parts.block}`;
+  }
+  if (parts.district && parts.block) return `${parts.district} ${parts.block}`;
+  return parts.district;
+}
+
+/**
+ * @param {string} raw
+ * @returns {NominatimSearchVariant[]}
+ */
+function buildJapanNominatimVariants(raw) {
+  const parts = parseJapanAddress(raw);
+  const list = [];
+  const seen = new Set();
+
+  const tailJapan = (chunks) => {
+    const items = chunks.filter(Boolean);
+    items.push('Japan');
+    return items.join(', ');
+  };
+
+  pushNominatimVariant(list, seen, { label: '原查詢', q: nominatimRouteSearchQuery(raw) });
+
+  const spaced = japanChomeSpaced(parts);
+  const hyphen = japanChomeHyphen(parts);
+  const adminMid = [parts.city, parts.prefecture].filter(Boolean);
+
+  if (spaced && adminMid.length) {
+    pushNominatimVariant(list, seen, {
+      label: '丁目空格格式',
+      q: tailJapan([spaced, ...adminMid]),
+    });
+  }
+  if (hyphen && adminMid.length && hyphen !== spaced) {
+    pushNominatimVariant(list, seen, {
+      label: '丁目連字格式',
+      q: tailJapan([hyphen, ...adminMid]),
+    });
+  }
+
+  if (parts.district && (parts.city || parts.prefecture)) {
+    pushNominatimVariant(list, seen, {
+      label: `町域＋市區府縣（${parts.district}）`,
+      q: tailJapan([parts.district, parts.city, parts.prefecture]),
+    });
+  }
+
+  if (parts.district && parts.wardShort && parts.prefecture) {
+    pushNominatimVariant(list, seen, {
+      label: `町域＋區名（${parts.district}）`,
+      q: tailJapan([parts.district, parts.wardShort, parts.prefecture]),
+    });
+  }
+
+  const street = japanStreetParam(parts);
+  if (street && parts.city && parts.prefecture) {
+    pushNominatimVariant(list, seen, {
+      label: `結構化（${street}）`,
+      params: {
+        street,
+        city: parts.city,
+        state: parts.prefecture,
+        country: 'Japan',
+      },
+    });
+  }
+
+  if (parts.district && parts.wardShort && parts.prefecture && street !== parts.district) {
+    pushNominatimVariant(list, seen, {
+      label: `結構化町域（${parts.district}）`,
+      params: {
+        street: parts.district,
+        city: parts.wardShort,
+        state: parts.prefecture,
+        country: 'Japan',
+      },
+    });
+  }
+
+  return list;
 }
 
 /**
@@ -1819,6 +2080,10 @@ export function nominatimSearchVariants(query) {
   const raw = String(query).trim();
   if (!raw) return [];
 
+  if (isJapanStyleAddress(raw)) {
+    return buildJapanNominatimVariants(raw);
+  }
+
   const foreignSkipTaiwan =
     /機場|airport|paris|tokyo|osaka|seoul|beijing|shanghai|hong\s*kong|macau|singapore|usa|uk|france|japan|korea/i.test(
       raw,
@@ -1967,6 +2232,13 @@ export function scoreNominatimSearchResult(tokens, result) {
   let regionBonus = 0;
   if (/台灣|臺灣|taiwan/i.test(name)) regionBonus += 6;
   if (/宜蘭|yilan/i.test(name) && tokens.some((t) => /羅東|luodong/i.test(t))) regionBonus += 4;
+  if (/japan|日本/i.test(name)) regionBonus += 5;
+  if (
+    JP_PREF_ROMaji.test(name) &&
+    tokens.some((t) => /tokyo|taito|kiyokawa|asakusa|osaka|kyoto/i.test(t))
+  ) {
+    regionBonus += 4;
+  }
   const imp = Number(result?.importance);
   const importanceScore = Number.isFinite(imp) ? imp : 0;
   return tokenScore + regionBonus + importanceScore;

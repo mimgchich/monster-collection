@@ -75,13 +75,13 @@ import {
   normalizeTrailSpeedKmh,
   trailSpeedMps,
   trailSpeedKmh,
-} from './game.js?v=20270102-11';
+} from './game.js?v=20270102-12';
 
 const STORAGE_KEY = 'monster-satellite-v1';
 const MAPILLARY_TOKEN_KEY = 'monster-mapillary-token';
 const MOVE_SPEED_KEY = 'monster-move-speed-multiplier';
-const ASSET_V = '20270102-11';
-const VERSION_LABEL = '步道照片跟隨版（1/2）';
+const ASSET_V = '20270102-12';
+const VERSION_LABEL = '日本地址版（1/2）';
 const NOMINATIM_SEARCH_INTERVAL_MS = 1100;
 const TRAIL_MAP_ZOOM_2D = 16;
 const OSRM_ROUTE_BASE = 'https://router.project-osrm.org';
