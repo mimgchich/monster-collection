@@ -80,13 +80,13 @@ import {
   formatTrafficCamDistanceLabel,
   nearestTrafficCamsToPoint,
   formatTrafficCamViewportStatus,
-} from './game.js?v=20270102-15';
+} from './game.js?v=20270102-16';
 
 const STORAGE_KEY = 'monster-satellite-v1';
 const MAPILLARY_TOKEN_KEY = 'monster-mapillary-token';
 const MOVE_SPEED_KEY = 'monster-move-speed-multiplier';
-const ASSET_V = '20270102-15';
-const VERSION_LABEL = '路況標記版（1/2）';
+const ASSET_V = '20270102-16';
+const VERSION_LABEL = '路況切換修復版（1/2）';
 const TRAFFIC_CAM_MARKER_Z = 1500;
 const TRAFFIC_CAM_FLY_ZOOM_MIN = 15;
 const TRAFFIC_CAM_JSON = `cameras-yilan.json?v=${ASSET_V}`;
@@ -217,6 +217,13 @@ let streetProbeInFlight = false;
 
 let trafficCamOn = false;
 let trafficCamLoadInFlight = false;
+/** @type {Promise<boolean>|null} */
+let trafficCamLoadPromise = null;
+/** @type {AbortController|null} */
+let trafficCamLoadAbort = null;
+/** @type {ReturnType<typeof setTimeout>|null} */
+let trafficCamLoadGuardTimer = null;
+const TRAFFIC_CAM_LOAD_TIMEOUT_MS = 45000;
 /** @type {{ source: string, listUpdated: string, count: number, cameras: object[] }|null} */
 let trafficCamData = null;
 /** @type {L.LayerGroup|null} */
@@ -1969,8 +1976,12 @@ function setTrafficCamLayerVisible(visible) {
     if (map.hasLayer(trafficCamLayer)) map.removeLayer(trafficCamLayer);
     trafficCamLayer.addTo(map);
     bindTrafficCamMapEvents();
-    refreshTrafficCamMarkers();
     syncTrafficCamNearestPanelVisible();
+    try {
+      refreshTrafficCamMarkers();
+    } catch (err) {
+      console.error('refreshTrafficCamMarkers', err);
+    }
     updateTrafficCamViewportUi();
   } else {
     stopTrafficCamPopupStream();
@@ -1983,43 +1994,169 @@ function setTrafficCamLayerVisible(visible) {
   }
 }
 
+function clearTrafficCamLoadGuard() {
+  if (trafficCamLoadGuardTimer != null) {
+    clearTimeout(trafficCamLoadGuardTimer);
+    trafficCamLoadGuardTimer = null;
+  }
+}
+
+function resetTrafficCamLoadInFlightGuard() {
+  clearTrafficCamLoadGuard();
+  if (trafficCamLoadAbort) {
+    try {
+      trafficCamLoadAbort.abort();
+    } catch {
+      /* ignore */
+    }
+    trafficCamLoadAbort = null;
+  }
+  trafficCamLoadInFlight = false;
+  trafficCamLoadPromise = null;
+}
+
+function applyTrafficCamEnableFailure(detail) {
+  trafficCamOn = false;
+  syncTrafficCamButton();
+  setTrafficCamLayerVisible(false);
+  $('trafficCamNearestList')?.replaceChildren();
+  syncTrafficCamNearestPanelVisible();
+  const msg =
+    typeof detail === 'string' && detail
+      ? `無法載入鏡頭清單（${detail}）。請確認網路後再按「📹 即時路況」重試。`
+      : '無法載入鏡頭清單。請確認網路後再按「📹 即時路況」重試。';
+  setTrafficCamStatus(msg);
+}
+
+function scrollTrafficCamUiIntoView() {
+  if (document.body.classList.contains('fs-map')) return;
+  const panel = $('trafficCamNearestPanel');
+  const status = $('trafficCamStatus');
+  if (panel && trafficCamOn && !panel.classList.contains('hidden')) {
+    panel.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    return;
+  }
+  status?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+}
+
+function scheduleTrafficCamLeafletLayoutRefresh() {
+  const tick = () => {
+    if (!map || view3d || !trafficCamOn) return;
+    map.invalidateSize();
+    try {
+      refreshTrafficCamMarkers();
+      updateTrafficCamViewportUi();
+    } catch (err) {
+      console.error('scheduleTrafficCamLeafletLayoutRefresh', err);
+    }
+  };
+  requestAnimationFrame(tick);
+  setTimeout(tick, 80);
+  setTimeout(tick, 220);
+}
+
+function showTrafficCamOptimisticUi(loadingStatus) {
+  trafficCamOn = true;
+  syncTrafficCamButton();
+  syncTrafficCamNearestPanelVisible();
+  setTrafficCamStatus(loadingStatus);
+  scrollTrafficCamUiIntoView();
+}
+
 async function loadTrafficCamDataIfNeeded() {
   if (trafficCamData) return true;
-  setTrafficCamStatus('載入宜蘭路況鏡頭清單…');
+  if (trafficCamLoadPromise) return trafficCamLoadPromise;
+
   trafficCamLoadInFlight = true;
+  trafficCamLoadAbort = new AbortController();
+  clearTrafficCamLoadGuard();
+  trafficCamLoadGuardTimer = setTimeout(() => {
+    resetTrafficCamLoadInFlightGuard();
+  }, TRAFFIC_CAM_LOAD_TIMEOUT_MS);
+
+  trafficCamLoadPromise = (async () => {
+    try {
+      const res = await fetch(TRAFFIC_CAM_JSON, {
+        cache: 'default',
+        signal: trafficCamLoadAbort.signal,
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = await res.json();
+      if (!data?.cameras?.length) throw new Error('清單為空');
+      trafficCamData = data;
+      return true;
+    } catch (err) {
+      if (err instanceof Error && err.name === 'AbortError') {
+        return false;
+      }
+      const detail = err instanceof Error ? err.message : '未知錯誤';
+      applyTrafficCamEnableFailure(detail);
+      return false;
+    } finally {
+      clearTrafficCamLoadGuard();
+      trafficCamLoadAbort = null;
+      trafficCamLoadInFlight = false;
+      trafficCamLoadPromise = null;
+    }
+  })();
+
+  return trafficCamLoadPromise;
+}
+
+async function finalizeTrafficCamsAfterLoad({ switchedFrom3d = false } = {}) {
   try {
-    const res = await fetch(TRAFFIC_CAM_JSON, { cache: 'default' });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const data = await res.json();
-    if (!data?.cameras?.length) throw new Error('清單為空');
-    trafficCamData = data;
-    return true;
+    setTrafficCamLayerVisible(true);
+    let status = buildTrafficCamStatusMessage();
+    if (switchedFrom3d) status = `已切換至 2D 地圖以顯示鏡頭。${status}`;
+    setTrafficCamStatus(status);
+    scheduleTrafficCamLeafletLayoutRefresh();
+    scrollTrafficCamUiIntoView();
   } catch (err) {
     const detail = err instanceof Error ? err.message : '未知錯誤';
-    setTrafficCamStatus(`無法載入鏡頭清單（${detail}）。請確認網路後再按「📹 即時路況」重試。`);
-    return false;
-  } finally {
-    trafficCamLoadInFlight = false;
+    applyTrafficCamEnableFailure(detail);
   }
 }
 
 async function enableTrafficCams() {
-  if (trafficCamLoadInFlight) return;
   const switchedFrom3d = view3d;
   if (view3d) toggle3dView();
+  const loadingMsg = trafficCamData ? '更新路況鏡頭…' : '載入宜蘭路況鏡頭清單…';
+  showTrafficCamOptimisticUi(loadingMsg);
+  if (switchedFrom3d) scheduleTrafficCamLeafletLayoutRefresh();
+
   const ok = await loadTrafficCamDataIfNeeded();
   if (!ok) {
-    trafficCamOn = false;
-    syncTrafficCamButton();
+    if (trafficCamOn) applyTrafficCamEnableFailure('');
     return;
   }
-  trafficCamOn = true;
-  syncTrafficCamButton();
-  setTrafficCamLayerVisible(true);
-  let status = buildTrafficCamStatusMessage();
-  if (switchedFrom3d) status = `已切換至 2D 地圖以顯示鏡頭。${status}`;
-  setTrafficCamStatus(status);
-  setTimeout(() => map?.invalidateSize(), 80);
+  if (!trafficCamOn) return;
+  await finalizeTrafficCamsAfterLoad({ switchedFrom3d });
+}
+
+async function bringTrafficCamsTo2dView() {
+  const restoring = trafficCamOn;
+  const switchedFrom3d = view3d;
+  if (view3d) toggle3dView();
+
+  if (restoring) {
+    const loadingMsg = trafficCamData
+      ? '回到 2D 以顯示路況鏡頭…'
+      : '載入宜蘭路況鏡頭清單…';
+    showTrafficCamOptimisticUi(loadingMsg);
+  } else {
+    await enableTrafficCams();
+    return;
+  }
+
+  scheduleTrafficCamLeafletLayoutRefresh();
+
+  const ok = await loadTrafficCamDataIfNeeded();
+  if (!ok) {
+    if (trafficCamOn) applyTrafficCamEnableFailure('');
+    return;
+  }
+  if (!trafficCamOn) return;
+  await finalizeTrafficCamsAfterLoad({ switchedFrom3d });
 }
 
 function disableTrafficCams() {
@@ -2031,6 +2168,10 @@ function disableTrafficCams() {
 }
 
 function toggleTrafficCams() {
+  if (view3d) {
+    void bringTrafficCamsTo2dView();
+    return;
+  }
   if (trafficCamOn) {
     disableTrafficCams();
     return;
@@ -3088,6 +3229,10 @@ function toggle3dView() {
     map3dEl?.setAttribute('aria-hidden', 'true');
     if (btn) btn.textContent = '3D 地圖';
     setTimeout(() => map?.invalidateSize(), 120);
+    if (trafficCamOn) scheduleTrafficCamLeafletLayoutRefresh();
+  }
+  if (view3d && trafficCamOn) {
+    setTrafficCamStatus('3D 模式不顯示路況鏡頭；再按「📹 即時路況」可回到 2D。');
   }
   if (routeActive) ensureRouteLayer3d();
   syncFullscreenButtonLabel();

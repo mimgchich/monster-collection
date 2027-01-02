@@ -1012,8 +1012,8 @@ assert(
   'Asakusa 結構化 Nominatim 參數',
 );
 
-assert(appJsSource.includes('路況標記版（1/2）'), 'app.js 含新版本標記');
-assert(appJsSource.includes("ASSET_V = '20270102-15'"), 'app.js ASSET_V 20270102-15');
+assert(appJsSource.includes('路況切換修復版（1/2）'), 'app.js 含新版本標記');
+assert(appJsSource.includes("ASSET_V = '20270102-16'"), 'app.js ASSET_V 20270102-16');
 assert(appJsSource.includes('pickTrailPhotoForRouteDistance'), 'app.js 步道沿路選圖');
 assert(appJsSource.includes('已暫停，照片停在目前位置'), 'app.js 暫停照片文案');
 assert(appJsSource.includes('matchedVariant'), 'app.js geocode 回傳 matchedVariant');
@@ -1039,8 +1039,8 @@ assert(
   appJsSource.includes('TRAIL_SPEED_STORAGE_KEY') || appJsSource.includes(TRAIL_SPEED_STORAGE_KEY),
   'app.js trail speed key',
 );
-assert(indexHtml.includes('路況標記版（1/2）'), 'index.html 含版本標記');
-assert(indexHtml.includes('20270102-15'), 'index.html 靜態資源 v=20270102-15');
+assert(indexHtml.includes('路況切換修復版（1/2）'), 'index.html 含版本標記');
+assert(indexHtml.includes('20270102-16'), 'index.html 靜態資源 v=20270102-16');
 assert(indexHtml.includes('id="btnTrafficCams"'), 'index 含即時路況按鈕');
 assert(indexHtml.includes('id="trafficCamStatus"'), 'index 含路況狀態列');
 assert(indexHtml.includes('id="btnStreetTestTaipei101"'), 'index 台北101探測按鈕');
@@ -1224,6 +1224,24 @@ for (const cam of camerasYilan.cameras) {
   assert(/^https:\/\/[^/]+\.thb\.gov\.tw/.test(cam.snapshot), `鏡頭 ${cam.id} snapshot 為 thb.gov.tw https`);
 }
 assert(appJsSource.includes('toggleTrafficCams'), 'app.js 含路況 toggle');
+assert(appJsSource.includes('bringTrafficCamsTo2dView'), 'app.js 3D 中路況改回 2D');
+assert(
+  /function toggleTrafficCams\(\)[\s\S]*?if \(view3d\)[\s\S]*?bringTrafficCamsTo2dView/.test(appJsSource),
+  'toggleTrafficCams 在 3D 時呼叫 bringTrafficCamsTo2dView 而非直接關閉',
+);
+assert(appJsSource.includes('scrollTrafficCamUiIntoView'), 'app.js 路況面板 scrollIntoView');
+assert(
+  /scrollTrafficCamUiIntoView[\s\S]*?fs-map/.test(appJsSource),
+  'scrollTrafficCamUiIntoView 全螢幕時略過捲動',
+);
+assert(appJsSource.includes('showTrafficCamOptimisticUi'), 'app.js 路況樂觀 UI');
+assert(
+  !/async function enableTrafficCams\(\)[\s\S]*?if \(trafficCamLoadInFlight\) return/.test(appJsSource),
+  'enableTrafficCams 載入中不靜默 return',
+);
+assert(appJsSource.includes('resetTrafficCamLoadInFlightGuard'), 'app.js 路況載入逾時／中止守衛');
+assert(appJsSource.includes('applyTrafficCamEnableFailure'), 'app.js 路況啟用失敗重置');
+assert(appJsSource.includes('scheduleTrafficCamLeafletLayoutRefresh'), 'app.js 2D 切換後 Leaflet 重算');
 assert(appJsSource.includes('cameras-yilan.json'), 'app.js fetch 宜蘭鏡頭 JSON');
 assert(appJsSource.includes('loadTrafficCamDataIfNeeded'), 'app.js 鏡頭清單快取載入');
 assert(appJsSource.includes('popupclose'), 'app.js popup 關閉處理');
