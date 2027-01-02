@@ -75,13 +75,13 @@ import {
   normalizeTrailSpeedKmh,
   trailSpeedMps,
   trailSpeedKmh,
-} from './game.js?v=20270102-13';
+} from './game.js?v=20270102-14';
 
 const STORAGE_KEY = 'monster-satellite-v1';
 const MAPILLARY_TOKEN_KEY = 'monster-mapillary-token';
 const MOVE_SPEED_KEY = 'monster-move-speed-multiplier';
-const ASSET_V = '20270102-13';
-const VERSION_LABEL = '即時路況版（1/2）';
+const ASSET_V = '20270102-14';
+const VERSION_LABEL = '退出全螢幕修復版（1/2）';
 const TRAFFIC_CAM_JSON = `cameras-yilan.json?v=${ASSET_V}`;
 const TRAFFIC_CAM_ATTRIBUTION = '影像：交通部公路局（政府資料開放授權條款第1版）';
 const TRAFFIC_CAM_VIEWPORT_ZOOM = 12;
@@ -150,6 +150,8 @@ let view3d = false;
 let mapFullscreenActive = false;
 /** 曾成功以 Fullscreen API 進入；僅在此為 true 時才把 API 結束事件當成離開全螢幕 */
 let fullscreenApiEngaged = false;
+/** 遞增世代，避免 exit 後的 fullscreenchange 誤關剛重新進入的全螢幕 */
+let fullscreenGen = 0;
 let map3dReady = false;
 /** @type {import('maplibre-gl').Marker|null} */
 let playerMarker3d = null;
@@ -2021,26 +2023,43 @@ function setMapFullscreenClass(active) {
   syncFullscreenButtonLabel();
 }
 
+function clearMapFullscreenFallback() {
+  mapFullscreenActive = false;
+  document.body.classList.remove('fs-map');
+  $('viewMap')?.classList.remove('fs-map');
+  document.body.style.overflow = '';
+  syncFullscreenButtonLabel();
+}
+
 function exitMapFullscreenMode() {
-  const apiEl = getFullscreenElement();
-  if (fullscreenApiEngaged && apiEl) {
-    exitBrowserFullscreen().catch(() => {});
-  }
+  fullscreenGen += 1;
   fullscreenApiEngaged = false;
-  if (mapFullscreenActive) {
-    setMapFullscreenClass(false);
-    scheduleMapResizeAfterFs();
+  const apiEl = getFullscreenElement();
+  if (apiEl) {
+    try {
+      void exitBrowserFullscreen().catch(() => {});
+    } catch {
+      /* 同步 throw 仍須清掉 CSS fallback */
+    }
+  }
+  clearMapFullscreenFallback();
+  scheduleMapResizeAfterFs();
+  if (trailStreetActive) {
+    setTimeout(() => applyTrailMapViewport(), 180);
   }
 }
 
 async function enterMapFullscreenMode() {
   const viewMap = $('viewMap');
   if (!viewMap) return;
+  const enterGen = (fullscreenGen += 1);
   setMapFullscreenClass(true);
   try {
     await requestMapFullscreen(viewMap);
+    if (fullscreenGen !== enterGen) return;
     fullscreenApiEngaged = true;
   } catch {
+    if (fullscreenGen !== enterGen) return;
     fullscreenApiEngaged = false;
   }
   scheduleMapResizeAfterFs();
@@ -2057,10 +2076,8 @@ function onFullscreenChange() {
   }
   if (!fullscreenApiEngaged) return;
   fullscreenApiEngaged = false;
-  if (mapFullscreenActive) {
-    setMapFullscreenClass(false);
-    scheduleMapResizeAfterFs();
-  }
+  clearMapFullscreenFallback();
+  scheduleMapResizeAfterFs();
   if (trailStreetActive) {
     setTimeout(() => applyTrailMapViewport(), 180);
   }

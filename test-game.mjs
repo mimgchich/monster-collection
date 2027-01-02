@@ -1009,8 +1009,8 @@ assert(
   'Asakusa 結構化 Nominatim 參數',
 );
 
-assert(appJsSource.includes('即時路況版（1/2）'), 'app.js 含新版本標記');
-assert(appJsSource.includes("ASSET_V = '20270102-13'"), 'app.js ASSET_V 20270102-13');
+assert(appJsSource.includes('退出全螢幕修復版（1/2）'), 'app.js 含新版本標記');
+assert(appJsSource.includes("ASSET_V = '20270102-14'"), 'app.js ASSET_V 20270102-14');
 assert(appJsSource.includes('pickTrailPhotoForRouteDistance'), 'app.js 步道沿路選圖');
 assert(appJsSource.includes('已暫停，照片停在目前位置'), 'app.js 暫停照片文案');
 assert(appJsSource.includes('matchedVariant'), 'app.js geocode 回傳 matchedVariant');
@@ -1036,8 +1036,8 @@ assert(
   appJsSource.includes('TRAIL_SPEED_STORAGE_KEY') || appJsSource.includes(TRAIL_SPEED_STORAGE_KEY),
   'app.js trail speed key',
 );
-assert(indexHtml.includes('即時路況版（1/2）'), 'index.html 含版本標記');
-assert(indexHtml.includes('20270102-13'), 'index.html 靜態資源 v=20270102-13');
+assert(indexHtml.includes('退出全螢幕修復版（1/2）'), 'index.html 含版本標記');
+assert(indexHtml.includes('20270102-14'), 'index.html 靜態資源 v=20270102-14');
 assert(indexHtml.includes('id="btnTrafficCams"'), 'index 含即時路況按鈕');
 assert(indexHtml.includes('id="trafficCamStatus"'), 'index 含路況狀態列');
 assert(indexHtml.includes('id="btnStreetTestTaipei101"'), 'index 台北101探測按鈕');
@@ -1136,6 +1136,35 @@ assert(
 assert(styleCss.includes('body.fs-map .move-hud'), 'style.css 含 fs-map moveHud');
 assert(appJsSource.includes('退出全螢幕') && indexHtml.includes('btnFullscreen'), '全螢幕退出控制');
 assert(appJsSource.includes('fullscreenApiEngaged'), 'app.js 追蹤 Fullscreen API 是否啟用');
+assert(appJsSource.includes('clearMapFullscreenFallback'), 'app.js 強制清除 fs-map CSS fallback');
+assert(
+  /function exitMapFullscreenMode\(\)[\s\S]*?getFullscreenElement\(\)[\s\S]*?if \(apiEl\)/.test(appJsSource) &&
+    !/function exitMapFullscreenMode\(\)[\s\S]*?fullscreenApiEngaged && apiEl/.test(appJsSource),
+  'exitMapFullscreenMode 無條件依 getFullscreenElement 嘗試退出 API',
+);
+assert(
+  styleCss.includes('body.fs-map .map-tools {') && /body\.fs-map \.map-tools \{[\s\S]*?z-index:\s*2100/.test(styleCss),
+  '全螢幕 map-tools 疊層 z-index 2100',
+);
+assert(
+  /body\.fs-map \.map-tools \{[\s\S]*?pointer-events:\s*none/.test(styleCss) &&
+    /body\.fs-map #btnFullscreen \{[\s\S]*?pointer-events:\s*auto/.test(styleCss) &&
+    /body\.fs-map #btnFullscreen \{[\s\S]*?touch-action:\s*manipulation/.test(styleCss),
+  '全螢幕 map-tools 容器不擋點擊、退出鈕可點',
+);
+assert(
+  !styleCss.includes('body.trail-mode-on #viewMap.trail-mode') ||
+    !/body\.trail-mode-on #viewMap\.trail-mode[\s\S]*?100dvh/.test(styleCss),
+  '步道 100dvh 非 fs-map 時不強制填滿視窗',
+);
+const trailPhotoBaseIdx = styleCss.indexOf('.trail-photo-stage {');
+const trailPhotoBaseBlock = styleCss.slice(trailPhotoBaseIdx, trailPhotoBaseIdx + 220);
+assert(
+  !trailPhotoBaseBlock.includes('100dvh') &&
+    styleCss.includes('body.fs-map #viewMap.trail-mode .trail-photo-stage') &&
+    /body\.fs-map #viewMap\.trail-mode \.trail-photo-stage[\s\S]*?100dvh/.test(styleCss),
+  '步道街景舞台 100dvh 僅在全螢幕 fs-map',
+);
 assert(appJsSource.includes('setMapFullscreenClass'), 'app.js CSS fallback 類別');
 assert(appJsSource.includes('webkitRequestFullscreen') || appJsSource.includes('webkitFullscreen'), 'app.js webkit 全螢幕前綴');
 assert(appJsSource.includes('requestMapFullscreen(viewMap)'), 'app.js 對 viewMap 請求全螢幕');
