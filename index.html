@@ -4,18 +4,18 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
   <meta name="theme-color" content="#0f172a" />
-  <meta name="game-version" content="飛行路線版（1/2）" />
+  <meta name="game-version" content="步道街景版（1/2）" />
   <title>怪獸收集・衛星街道版</title>
-  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css?v=20270102-3" />
-  <link rel="stylesheet" href="https://unpkg.com/maplibre-gl@4/dist/maplibre-gl.css?v=20270102-3" />
-  <link rel="stylesheet" href="style.css?v=20270102-3" />
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css?v=20270102-4" />
+  <link rel="stylesheet" href="https://unpkg.com/maplibre-gl@4/dist/maplibre-gl.css?v=20270102-4" />
+  <link rel="stylesheet" href="style.css?v=20270102-4" />
 </head>
 <body>
   <div id="app">
     <header class="top-bar">
       <div class="brand">
         <h1>怪獸收集</h1>
-        <span class="version-tag" id="versionTag">飛行路線版（1/2）</span>
+        <span class="version-tag" id="versionTag">步道街景版（1/2）</span>
       </div>
       <div class="top-actions">
         <button type="button" id="btnCheckUpdate" class="btn ghost">檢查更新</button>
@@ -65,8 +65,9 @@
           <option value="foot" selected>步行</option>
           <option value="driving">開車</option>
           <option value="flight">✈ 飛機（跨國）</option>
+          <option value="trail">🥾 步道（自動行走＋街景）</option>
         </select>
-        <p class="route-hint">飛機：輸入機場或城市，如桃園機場 → 東京</p>
+        <p class="route-hint" id="routeHint">飛機：輸入機場或城市，如桃園機場 → 東京</p>
         <button type="button" id="routePlan" class="btn primary route-plan-btn">規劃路線</button>
         <p class="inline-status" id="routeStatus" aria-live="polite"></p>
       </section>
@@ -98,6 +99,18 @@
         </div>
         <dl class="street-meta" id="streetMeta"></dl>
         <p class="street-attribution">街景照片 © Mapillary 貢獻者（CC BY-SA）</p>
+      </section>
+      <section id="trailStreetBar" class="trail-street-bar hidden" aria-label="步道街景輪播">
+        <div class="trail-street-images" aria-hidden="false">
+          <img id="trailStreetImgA" class="trail-street-img trail-street-img-visible" alt="" loading="lazy" />
+          <img id="trailStreetImgB" class="trail-street-img" alt="" loading="lazy" />
+        </div>
+        <p id="trailStreetMeta" class="trail-street-meta"></p>
+        <p id="trailStreetStatus" class="trail-street-status" aria-live="polite"></p>
+        <p class="trail-street-attribution">街景照片 © Mapillary 貢獻者（CC BY-SA）</p>
+        <div class="trail-street-bar-controls">
+          <button type="button" id="btnTrailExit" class="btn ghost">退出步道</button>
+        </div>
       </section>
       <div class="move-speed-block">
         <span class="move-speed-label">移動速度</span>
@@ -173,8 +186,8 @@
     衛星圖資來源 Esri — World Imagery（僅限<strong>非商業</strong>使用須保留標示）。地名標籤：Esri Reference。
   </footer>
 
-  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js?v=20270102-3"></script>
-  <script src="https://unpkg.com/maplibre-gl@4/dist/maplibre-gl.js?v=20270102-3"></script>
-  <script type="module" src="app.js?v=20270102-3"></script>
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js?v=20270102-4"></script>
+  <script src="https://unpkg.com/maplibre-gl@4/dist/maplibre-gl.js?v=20270102-4"></script>
+  <script type="module" src="app.js?v=20270102-4"></script>
 </body>
 </html>

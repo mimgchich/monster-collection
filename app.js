@@ -46,13 +46,19 @@ import {
   flightSpeedKmh,
   routeSpeedMps,
   routeTapStepM,
-} from './game.js?v=20270102-3';
+  imageCoordinates,
+  trailPhotoDwellMs,
+  TRAIL_STREET_REFETCH_M,
+  trailProfileFallbackOrder,
+  trailStreetRotationIndex,
+  shouldRefetchTrailStreet,
+} from './game.js?v=20270102-4';
 
 const STORAGE_KEY = 'monster-satellite-v1';
 const MAPILLARY_TOKEN_KEY = 'monster-mapillary-token';
 const MOVE_SPEED_KEY = 'monster-move-speed-multiplier';
-const ASSET_V = '20270102-3';
-const VERSION_LABEL = '飛行路線版（1/2）';
+const ASSET_V = '20270102-4';
+const VERSION_LABEL = '步道街景版（1/2）';
 const OSRM_ROUTE_BASE = 'https://router.project-osrm.org';
 const NOMINATIM_REVERSE = 'https://nominatim.openstreetmap.org/reverse';
 const GPS_SPEED_ESTIMATE_MAX_KMH = 300;
@@ -135,7 +141,7 @@ let routeTotalM = 0;
 let routeDoneM = 0;
 let routePlaying = false;
 let routeHoldDir = 0;
-/** @type {'road'|'flight'} */
+/** @type {'road'|'flight'|'trail'} */
 let routeMode = 'road';
 let markerUsesPlane = false;
 let markerPlaneRotBucket = -1;
@@ -163,6 +169,19 @@ let lastShownStreetId = /** @type {string|null} */ (null);
 let lastPlayerPosForStreet = { lat: DEFAULT_CENTER[0], lng: DEFAULT_CENTER[1] };
 let streetStopTimer = /** @type {ReturnType<typeof setTimeout>|null} */ (null);
 let streetWasMoving = false;
+
+let trailStreetActive = false;
+let trailStreetFetchInFlight = false;
+let trailStreetRequestSeq = 0;
+/** @type {{ lat: number, lon: number, seq: number }|null} */
+let trailStreetPending = null;
+let trailLastFetchLat = /** @type {number|null} */ (null);
+let trailLastFetchLng = /** @type {number|null} */ (null);
+/** @type {{ image: object, distanceM: number }[]} */
+let trailPhotoList = [];
+let trailPhotoIndex = 0;
+let trailPhotoVisibleSlot = /** @type {'a'|'b'} */ ('a');
+let trailPhotoDwellTimer = /** @type {ReturnType<typeof setTimeout>|null} */ (null);
 
 let reverseGeocodeSeq = 0;
 let reverseGeocodeInFlight = false;
@@ -816,6 +835,207 @@ function onPlayerPositionChangedForStreet() {
   }
 }
 
+function trailSortedImages(images, lat, lon) {
+  const withDist = [];
+  for (const img of images) {
+    const coords = imageCoordinates(img);
+    if (!coords) continue;
+    withDist.push({
+      image: img,
+      distanceM: haversineMeters(lat, lon, coords[1], coords[0]),
+    });
+  }
+  withDist.sort((a, b) => a.distanceM - b.distanceM);
+  return withDist;
+}
+
+function clearTrailPhotoDwellTimer() {
+  if (trailPhotoDwellTimer != null) {
+    clearTimeout(trailPhotoDwellTimer);
+    trailPhotoDwellTimer = null;
+  }
+}
+
+function setTrailStreetStatus(msg) {
+  const el = $('trailStreetStatus');
+  if (el) el.textContent = msg || '';
+}
+
+function setTrailStreetMetaFromEntry(entry) {
+  const meta = $('trailStreetMeta');
+  if (!meta) return;
+  if (!entry) {
+    meta.textContent = '';
+    return;
+  }
+  const img = entry.image;
+  const date = formatStreetCapturedAt(img.captured_at);
+  meta.textContent = `拍攝 ${date}・距離約 ${Math.round(entry.distanceM)} 公尺`;
+}
+
+function showTrailPhotoAtIndex(index) {
+  if (!trailPhotoList.length) return;
+  const idx = ((index % trailPhotoList.length) + trailPhotoList.length) % trailPhotoList.length;
+  const entry = trailPhotoList[idx];
+  const img = entry.image;
+  const url = img.thumb_1024_url;
+  const imgA = $('trailStreetImgA');
+  const imgB = $('trailStreetImgB');
+  if (!url || !imgA || !imgB) return;
+  const nextSlot = trailPhotoVisibleSlot === 'a' ? 'b' : 'a';
+  const showEl = nextSlot === 'a' ? imgA : imgB;
+  const hideEl = nextSlot === 'a' ? imgB : imgA;
+  showEl.src = url;
+  showEl.alt = '步道附近 Mapillary 街景';
+  hideEl.classList.remove('trail-street-img-visible');
+  showEl.classList.add('trail-street-img-visible');
+  trailPhotoVisibleSlot = nextSlot;
+  trailPhotoIndex = idx;
+  setTrailStreetMetaFromEntry(entry);
+}
+
+function scheduleTrailPhotoAdvance() {
+  clearTrailPhotoDwellTimer();
+  if (!trailStreetActive || !trailPhotoList.length) return;
+  trailPhotoDwellTimer = setTimeout(() => {
+    trailPhotoDwellTimer = null;
+    if (!trailStreetActive || !trailPhotoList.length) return;
+    const nextIdx = trailStreetRotationIndex(trailPhotoIndex, trailPhotoList.length);
+    if (nextIdx === 0 && trailPhotoList.length > 1) {
+      requestTrailStreetFetch(playerLat, playerLng, { force: true });
+      return;
+    }
+    showTrailPhotoAtIndex(nextIdx);
+    scheduleTrailPhotoAdvance();
+  }, trailPhotoDwellMs);
+}
+
+function applyTrailStreetImages(images, lat, lon) {
+  trailPhotoList = trailSortedImages(images, lat, lon);
+  trailPhotoIndex = 0;
+  if (!trailPhotoList.length) {
+    $('trailStreetImgA')?.classList.remove('trail-street-img-visible');
+    $('trailStreetImgB')?.classList.remove('trail-street-img-visible');
+    setTrailStreetMetaFromEntry(null);
+    setTrailStreetStatus(
+      '這段步道附近沒有 Mapillary 街景照片（步道覆蓋較少），地圖自動行走繼續',
+    );
+    return;
+  }
+  trailPhotoVisibleSlot = 'b';
+  showTrailPhotoAtIndex(0);
+  const pauseNote = routePlaying ? '' : '（暫停行走中，街景仍輪播）';
+  setTrailStreetStatus(`附近 ${trailPhotoList.length} 張街景照輪播中${pauseNote}`);
+  scheduleTrailPhotoAdvance();
+}
+
+function requestTrailStreetFetch(lat, lon, { force = false } = {}) {
+  if (!trailStreetActive) return;
+  const token = getMapillaryToken();
+  if (!token) {
+    setTrailStreetStatus(
+      '尚未儲存 Mapillary token，街景照無法顯示；先到🚶街景逛街貼上 token，地圖行走不受影響',
+    );
+    return;
+  }
+  if (
+    !force &&
+    !shouldRefetchTrailStreet(trailLastFetchLat, trailLastFetchLng, lat, lon, TRAIL_STREET_REFETCH_M)
+  ) {
+    return;
+  }
+  trailStreetRequestSeq += 1;
+  trailStreetPending = { lat, lon, seq: trailStreetRequestSeq };
+  drainTrailStreetQueue();
+}
+
+async function drainTrailStreetQueue() {
+  if (trailStreetFetchInFlight || !trailStreetPending) return;
+  const job = trailStreetPending;
+  trailStreetPending = null;
+  const fetchSeq = job.seq;
+  trailStreetFetchInFlight = true;
+  setTrailStreetStatus('街景照查詢中…');
+  try {
+    const token = getMapillaryToken();
+    if (!token) {
+      setTrailStreetStatus(
+        '尚未儲存 Mapillary token，街景照無法顯示；先到🚶街景逛街貼上 token，地圖行走不受影響',
+      );
+      return;
+    }
+    const { images } = await fetchMapillaryImagesNear(job.lat, job.lon, token);
+    if (!streetApplyResultAllowed(fetchSeq, trailStreetRequestSeq)) return;
+    trailLastFetchLat = job.lat;
+    trailLastFetchLng = job.lon;
+    clearTrailPhotoDwellTimer();
+    applyTrailStreetImages(images, job.lat, job.lon);
+  } catch {
+    if (!streetApplyResultAllowed(fetchSeq, trailStreetRequestSeq)) return;
+    setTrailStreetStatus('街景照暫時無法載入，地圖自動行走繼續');
+  } finally {
+    trailStreetFetchInFlight = false;
+    if (trailStreetPending) drainTrailStreetQueue();
+  }
+}
+
+function onPlayerPositionChangedForTrailStreet() {
+  if (!trailStreetActive || routeMode !== 'trail') return;
+  if (shouldRefetchTrailStreet(trailLastFetchLat, trailLastFetchLng, playerLat, playerLng, TRAIL_STREET_REFETCH_M)) {
+    requestTrailStreetFetch(playerLat, playerLng);
+  }
+}
+
+function enableTrailStreetUi() {
+  trailStreetActive = true;
+  document.body.classList.add('trail-mode-on');
+  $('viewMap')?.classList.add('trail-mode');
+  $('trailStreetBar')?.classList.remove('hidden');
+  trailLastFetchLat = null;
+  trailLastFetchLng = null;
+  trailPhotoList = [];
+  trailPhotoIndex = 0;
+  requestTrailStreetFetch(playerLat, playerLng, { force: true });
+  setTimeout(() => {
+    map?.invalidateSize();
+    map3d?.resize();
+  }, 150);
+}
+
+function pauseTrailStreetTimers() {
+  if (!trailStreetActive) return;
+  clearTrailPhotoDwellTimer();
+  trailStreetPending = null;
+  trailStreetRequestSeq += 1;
+}
+
+function resumeTrailStreetAfterNav() {
+  if (!trailStreetActive || routeMode !== 'trail') return;
+  requestTrailStreetFetch(playerLat, playerLng, { force: true });
+}
+
+function stopTrailStreetUi() {
+  trailStreetActive = false;
+  clearTrailPhotoDwellTimer();
+  trailStreetFetchInFlight = false;
+  trailStreetPending = null;
+  trailStreetRequestSeq += 1;
+  trailPhotoList = [];
+  trailLastFetchLat = null;
+  trailLastFetchLng = null;
+  document.body.classList.remove('trail-mode-on');
+  $('viewMap')?.classList.remove('trail-mode');
+  $('trailStreetBar')?.classList.add('hidden');
+  setTrailStreetStatus('');
+  setTrailStreetMetaFromEntry(null);
+  $('trailStreetImgA')?.classList.remove('trail-street-img-visible');
+  $('trailStreetImgB')?.classList.remove('trail-street-img-visible');
+  const imgA = $('trailStreetImgA');
+  const imgB = $('trailStreetImgB');
+  if (imgA) imgA.removeAttribute('src');
+  if (imgB) imgB.removeAttribute('src');
+}
+
 function syncMapillaryTokenUi() {
   const token = getMapillaryToken();
   const input = $('mapillaryToken');
@@ -978,7 +1198,10 @@ function onFullscreenChange() {
 }
 
 function navTo(view) {
-  if (view !== 'map' && mapFullscreenActive) exitMapFullscreenMode();
+  if (view !== 'map') {
+    pauseTrailStreetTimers();
+    if (mapFullscreenActive) exitMapFullscreenMode();
+  }
   document.querySelectorAll('.view').forEach((v) => {
     v.classList.remove('view-active');
     v.classList.add('hidden');
@@ -1003,6 +1226,7 @@ function navTo(view) {
         map3d?.resize();
       }, 200);
     }
+    resumeTrailStreetAfterNav();
   } else if (view === 'dex') {
     dexView.classList.add('view-active');
     dexView.classList.remove('hidden');
@@ -1404,6 +1628,7 @@ function drawRouteOnMaps() {
 function syncRouteModeUi() {
   document.body.classList.toggle('route-mode-on', routeActive);
   document.body.classList.toggle('route-flight-line', routeActive && routeMode === 'flight');
+  document.body.classList.toggle('route-trail-line', routeActive && routeMode === 'trail');
   const ctrl = $('routeControls');
   if (ctrl) ctrl.classList.toggle('hidden', !routeActive);
   updateRouteProgressUi();
@@ -1421,6 +1646,8 @@ function updateRouteProgressUi() {
   if (routeMode === 'flight') {
     const progress = routeTotalM > 0 ? routeDoneM / routeTotalM : 0;
     text += `・✈ ${flightPhaseLabel(progress)}`;
+  } else if (routeMode === 'trail') {
+    text += '・🥾 步道';
   }
   el.textContent = text;
 }
@@ -1463,6 +1690,7 @@ function advanceRouteDistance(deltaM) {
     renderNearbyList();
     lastNearbyListRender = performance.now();
     onPlayerPositionChangedForStreet();
+    onPlayerPositionChangedForTrailStreet();
     onPlayerPositionChangedForGeocode();
     updateRouteProgressUi();
   }
@@ -1472,10 +1700,13 @@ function advanceRouteDistance(deltaM) {
     isWalking = false;
     updateHudSpeed(0);
     updateRoutePlayPauseUi();
-    setStatus(
-      'routeStatus',
-      routeMode === 'flight' ? '已降落抵達終點 🎉' : '已抵達終點 🎉',
-    );
+    const arriveMsg =
+      routeMode === 'flight'
+        ? '已降落抵達終點 🎉'
+        : routeMode === 'trail'
+          ? '已走完步道 🎉'
+          : '已抵達終點 🎉';
+    setStatus('routeStatus', arriveMsg);
     requestReverseGeocode(playerLat, playerLng, { force: true });
     if (reverseHighSpeedActive) {
       reverseHighSpeedActive = false;
@@ -1498,6 +1729,9 @@ function advanceRouteDistance(deltaM) {
 }
 
 function exitRouteMode() {
+  const wasTrail = routeMode === 'trail';
+  stopTrailStreetUi();
+  if (wasTrail && mapFullscreenActive) exitMapFullscreenMode();
   routeActive = false;
   routePlaying = false;
   routeHoldDir = 0;
@@ -1519,6 +1753,10 @@ function exitRouteMode() {
     reverseHighSpeedActive = false;
     clearReversePeriodicTimer();
   }
+  setTimeout(() => {
+    map?.invalidateSize();
+    map3d?.resize();
+  }, 120);
 }
 
 function syncRouteStartField() {
@@ -1547,28 +1785,78 @@ async function geocodeRoutePoint(query, fieldLabel) {
   return { lat, lng: lon, label: r.display_name };
 }
 
-function osrmErrorMessage(json, httpOk) {
+function osrmErrorMessage(json, httpOk, { isTrail = false } = {}) {
+  const trailNote = isTrail ? '步道可能無道路資料，請換起訖點或改試其他交通方式。' : '';
   const code = json?.code;
   if (code && code !== 'Ok') {
-    return `路線規劃失敗：OSRM 無法規劃這段路（${code}），請換起訖點或交通方式。`;
+    return `路線規劃失敗：OSRM 無法規劃這段路（${code}），請換起訖點或交通方式。${trailNote}`;
   }
-  if (!httpOk) return '路線規劃失敗：OSRM 服務暫時無法連線，請稍後再試。';
-  return '路線規劃失敗：未取得有效路線，請換起訖點或交通方式。';
+  if (!httpOk) return `路線規劃失敗：OSRM 服務暫時無法連線，請稍後再試。${trailNote}`;
+  return `路線規劃失敗：未取得有效路線，請換起訖點或交通方式。${trailNote}`;
+}
+
+async function fetchOsrmRouteWithProfiles(profiles, start, end) {
+  let lastJson = null;
+  let lastOk = false;
+  for (const profile of profiles) {
+    const url = osrmRouteUrl(profile, start, end);
+    if (!url.startsWith(OSRM_ROUTE_BASE)) {
+      throw new Error('路線規劃失敗：內部 URL 錯誤。');
+    }
+    try {
+      const res = await fetch(url, { headers: { Accept: 'application/json' } });
+      lastOk = res.ok;
+      let json = null;
+      try {
+        json = await res.json();
+      } catch {
+        json = null;
+      }
+      lastJson = json;
+      const parsed = parseOsrmRoute(json);
+      if (parsed) {
+        const modeLabel = profile === 'driving' ? '開車' : '步行';
+        return { parsed, profileUsed: profile, modeLabel };
+      }
+    } catch {
+      lastJson = null;
+      lastOk = false;
+    }
+  }
+  return { parsed: null, lastJson, lastOk };
 }
 
 function syncRouteProfileUi() {
   const sel = $('routeProfile');
   const start = $('routeStart');
   const end = $('routeEnd');
+  const hint = $('routeHint');
+  const planBtn = $('routePlan');
   if (!sel) return;
   const profile = sel.value;
-  if (profile === 'flight') {
+  if (planBtn) {
+    planBtn.textContent = profile === 'trail' ? '🥾 開始步道行走' : '規劃路線';
+  }
+  if (profile === 'trail') {
+    if (end) end.placeholder = '步道名稱或終點（如 象山步道、陽明山擎天崗）';
+    if (start && !($('routeStartCurrent')?.checked)) {
+      start.placeholder = '步道起點：地址/地標，留空用目前位置';
+    }
+    if (hint) {
+      hint.textContent =
+        '輸入步道名稱或起訖點，規劃後自動行走，下方街景照跟著慢慢輪播。';
+    }
+    if (!routeActive) {
+      setStatus('routeStatus', '🥾 步道模式：規劃後自動行走並輪播 Mapillary 街景。');
+    }
+  } else if (profile === 'flight') {
     if (end) {
       end.placeholder = '終點：機場或城市（如 東京、Paris、桃園機場）';
     }
     if (start && !($('routeStartCurrent')?.checked)) {
       start.placeholder = '起點：機場／城市，留空用目前位置';
     }
+    if (hint) hint.textContent = '飛機：輸入機場或城市，如桃園機場 → 東京';
     if (!routeActive) {
       setStatus('routeStatus', '✈ 飛機模式：輸入機場或城市，規劃大圓航線（跨國）。');
     }
@@ -1577,7 +1865,9 @@ function syncRouteProfileUi() {
     if (start && !($('routeStartCurrent')?.checked)) {
       start.placeholder = '起點：地址/地標，或留空用目前位置';
     }
-    if (!routeActive && $('routeStatus')?.textContent?.includes('飛機模式')) {
+    if (hint) hint.textContent = '步行或開車：輸入起訖點後按規劃路線。';
+    const st = $('routeStatus')?.textContent || '';
+    if (!routeActive && (st.includes('飛機模式') || st.includes('步道模式'))) {
       setStatus('routeStatus', '');
     }
   }
@@ -1591,11 +1881,19 @@ async function onRoutePlan() {
     return;
   }
   const profileRaw = $('routeProfile')?.value ?? 'foot';
-  const profile = profileRaw === 'driving' ? 'driving' : profileRaw === 'flight' ? 'flight' : 'foot';
+  const isTrailPlan = profileRaw === 'trail';
+  const profile =
+    profileRaw === 'driving'
+      ? 'driving'
+      : profileRaw === 'flight'
+        ? 'flight'
+        : profileRaw === 'trail'
+          ? 'trail'
+          : 'foot';
   const planBtn = $('routePlan');
   routePlanning = true;
   if (planBtn) planBtn.disabled = true;
-  setStatus('routeStatus', '規劃中…');
+  setStatus('routeStatus', isTrailPlan ? '🥾 步道規劃中…' : '規劃中…');
 
   try {
     let startPt;
@@ -1610,7 +1908,7 @@ async function onRoutePlan() {
         startPt = await geocodeRoutePoint(startQ, '起點：');
       }
     }
-    const endPt = await geocodeRoutePoint(endQ, '終點：');
+    const endPt = await geocodeRoutePoint(endQ, isTrailPlan ? '步道終點：' : '終點：');
 
     if (profile === 'flight') {
       const coords = greatCircleCoords(startPt, endPt);
@@ -1638,6 +1936,49 @@ async function onRoutePlan() {
         `飛行路線就緒（約 ${distKm}）${nearNote}。按 ▶ 起飛，自動/手動都沿航線飛；1倍約 900 km/h，100倍約 90,000 km/h。`,
       );
       updateHudSpeed(0);
+      return;
+    }
+
+    if (profile === 'trail') {
+      const osrmProfiles = trailProfileFallbackOrder();
+      const { parsed, lastJson, lastOk, modeLabel, profileUsed } = await fetchOsrmRouteWithProfiles(
+        osrmProfiles,
+        startPt,
+        endPt,
+      );
+      if (!parsed) {
+        setStatus('routeStatus', osrmErrorMessage(lastJson, lastOk, { isTrail: true }));
+        return;
+      }
+      const fallbackNote =
+        profileUsed === 'driving' ? '（步行路網失敗，已用開車路線備援）' : '（步行路網）';
+      routeCoords = parsed.coords;
+      routeCumDist = routeCumulativeDistances(routeCoords);
+      routeTotalM = routeCumDist[routeCumDist.length - 1] || parsed.distanceM;
+      routeDoneM = 0;
+      routeHoldDir = 0;
+      routeMode = 'trail';
+      routeActive = true;
+      routePlaying = true;
+      markerUsesPlane = false;
+      drawRouteOnMaps();
+      setPlayerAtRouteDistance(0);
+      checkMaybeRespawnByDistance();
+      renderNearbyList();
+      syncRouteModeUi();
+      $('routePanel')?.classList.add('hidden');
+      enableTrailStreetUi();
+      await enterMapFullscreenMode();
+      onManualHighSpeedGeocodeState();
+      isWalking = true;
+      updateHudSpeed(routeHudSpeedKmh());
+      updateRoutePlayPauseUi();
+      const distKm =
+        routeTotalM >= 1000 ? `${(routeTotalM / 1000).toFixed(1)} 公里` : `${Math.round(routeTotalM)} 公尺`;
+      setStatus(
+        'routeStatus',
+        `步道就緒（${modeLabel}${fallbackNote}，約 ${distKm}）。已自動開始行走，下方街景輪播中。`,
+      );
       return;
     }
 
@@ -2594,6 +2935,10 @@ function bindUi() {
     if (!routeActive) return;
     routePlaying = !routePlaying;
     updateRoutePlayPauseUi();
+    if (routeMode === 'trail' && trailStreetActive && trailPhotoList.length) {
+      const pauseNote = routePlaying ? '' : '（暫停行走中，街景仍輪播）';
+      setTrailStreetStatus(`附近 ${trailPhotoList.length} 張街景照輪播中${pauseNote}`);
+    }
     if (routePlaying) {
       onManualHighSpeedGeocodeState();
     } else {
@@ -2609,6 +2954,10 @@ function bindUi() {
   $('routeExit')?.addEventListener('click', () => {
     exitRouteMode();
     setStatus('routeStatus', '已結束路線，恢復自由移動。');
+  });
+  $('btnTrailExit')?.addEventListener('click', () => {
+    exitRouteMode();
+    setStatus('routeStatus', '已退出步道，恢復自由移動。');
   });
   bindRouteHoldButton('routeForward', 1);
   bindRouteHoldButton('routeBack', -1);

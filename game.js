@@ -891,7 +891,7 @@ export function flightSpeedKmh(multiplier) {
 }
 
 /**
- * @param {'flight'|'road'} mode
+ * @param {'flight'|'road'|'trail'} mode
  * @param {number} multiplier
  * @returns {number} m/s
  */
@@ -901,7 +901,7 @@ export function routeSpeedMps(mode, multiplier) {
 }
 
 /**
- * @param {'flight'|'road'} mode
+ * @param {'flight'|'road'|'trail'} mode
  * @param {number} multiplier
  * @returns {number} 單次點按沿路距離（公尺）
  */
@@ -909,6 +909,36 @@ export function routeTapStepM(mode, multiplier) {
   const mult = normalizeMoveSpeedMultiplier(multiplier);
   if (mode === 'flight') return 5000 * mult;
   return TAP_STEP_M * mult;
+}
+
+/** 步道街景輪播：每張停留毫秒 */
+export const trailPhotoDwellMs = 6000;
+
+/** 步道行走中重新抓取街景的最小位移（公尺） */
+export const TRAIL_STREET_REFETCH_M = 150;
+
+/** 步道 OSRM profile 嘗試順序（foot 優先，開車備援） */
+export function trailProfileFallbackOrder() {
+  return ['foot', 'driving'];
+}
+
+/**
+ * 步道街景輪播下一張索引（循環）
+ * @param {number} current 目前索引
+ * @param {number} count 照片總數
+ */
+export function trailStreetRotationIndex(current, count) {
+  if (!Number.isFinite(count) || count <= 0) return 0;
+  const c = Number.isFinite(current) ? Math.floor(current) : 0;
+  return (c + 1) % count;
+}
+
+/**
+ * 是否應依新位置重新抓取步道街景
+ */
+export function shouldRefetchTrailStreet(lastLat, lastLng, lat, lng, thresholdM = TRAIL_STREET_REFETCH_M) {
+  if (lastLat == null || lastLng == null) return true;
+  return haversineMeters(lastLat, lastLng, lat, lng) >= thresholdM;
 }
 
 /**

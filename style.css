@@ -532,6 +532,92 @@ body.route-mode-on.route-flight-line .route-progress {
   padding-left: 6px;
 }
 
+body.route-mode-on.route-trail-line .route-progress {
+  border-left: 3px solid #4ade80;
+  padding-left: 6px;
+}
+
+/* 步道模式：地圖在上、街景輪播在下 */
+#viewMap.trail-mode {
+  display: flex;
+  flex-direction: column;
+}
+
+#viewMap.trail-mode .map-street-wrap {
+  flex: 1 1 auto;
+  min-height: min(52vh, 420px);
+}
+
+#viewMap.trail-mode #map,
+#viewMap.trail-mode #map3d {
+  height: 100% !important;
+  min-height: min(36vh, 280px);
+}
+
+#viewMap.trail-mode .nearby-panel {
+  max-height: 18vh;
+}
+
+.trail-street-bar {
+  flex: 0 0 auto;
+  margin: 8px 12px 0;
+  padding: 0;
+  border-radius: 12px;
+  overflow: hidden;
+  border: 1px solid #334155;
+  background: #0f172a;
+}
+
+.trail-street-bar.hidden {
+  display: none !important;
+}
+
+.trail-street-images {
+  position: relative;
+  width: 100%;
+  height: min(42dvh, 360px);
+  background: #1e293b;
+  overflow: hidden;
+}
+
+.trail-street-img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  opacity: 0;
+  transition: opacity 1.2s ease;
+  pointer-events: none;
+}
+
+.trail-street-img.trail-street-img-visible {
+  opacity: 1;
+}
+
+.trail-street-meta,
+.trail-street-status {
+  margin: 0;
+  padding: 6px 12px;
+  font-size: 0.78rem;
+  color: #94a3b8;
+  line-height: 1.35;
+}
+
+.trail-street-attribution {
+  margin: 0;
+  padding: 0 12px 4px;
+  font-size: 0.72rem;
+  color: #64748b;
+}
+
+.trail-street-bar-controls {
+  padding: 6px 12px calc(8px + env(safe-area-inset-bottom, 0px));
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
 .route-controls {
   margin: 8px 12px 0;
   padding: 10px;
@@ -1548,4 +1634,66 @@ body.fs-map.route-mode-on .route-controls:not(.hidden) {
 
 body.fs-map.route-mode-on .route-controls.hidden {
   display: none !important;
+}
+
+body.fs-map #viewMap.trail-mode {
+  display: flex !important;
+  flex-direction: column;
+  height: 100dvh;
+  max-height: 100dvh;
+  overflow: hidden;
+}
+
+body.fs-map #viewMap.trail-mode .map-street-wrap {
+  position: relative;
+  inset: auto;
+  flex: 1 1 55%;
+  min-height: 0;
+  height: auto;
+}
+
+body.fs-map #viewMap.trail-mode #map,
+body.fs-map #viewMap.trail-mode #map3d {
+  min-height: 0 !important;
+  height: 100% !important;
+}
+
+body.fs-map #viewMap.trail-mode .trail-street-bar {
+  display: flex !important;
+  flex-direction: column;
+  flex: 0 0 min(42dvh, 45%);
+  margin: 0;
+  border-radius: 0;
+  border-left: none;
+  border-right: none;
+  border-bottom: none;
+  max-height: 45dvh;
+}
+
+body.fs-map #viewMap.trail-mode .trail-street-bar.hidden {
+  display: none !important;
+}
+
+body.fs-map #viewMap.trail-mode .trail-street-images {
+  flex: 1 1 auto;
+  min-height: 120px;
+  height: auto;
+  max-height: none;
+}
+
+body.fs-map.trail-mode-on .dpad,
+body.fs-map.trail-mode-on .nearby-panel {
+  display: none !important;
+}
+
+body.fs-map.trail-mode-on .move-speed-block {
+  bottom: calc(8px + env(safe-area-inset-bottom, 0px) + min(42dvh, 45%) * 0.02);
+  z-index: 1180;
+}
+
+body.fs-map.trail-mode-on .route-controls {
+  top: auto;
+  bottom: calc(min(42dvh, 45%) + 56px + env(safe-area-inset-bottom, 0px));
+  max-height: 28dvh;
+  overflow: auto;
 }

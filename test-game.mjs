@@ -57,6 +57,11 @@ import {
   routeSpeedMps,
   routeTapStepM,
   FLIGHT_SPEED_MPS,
+  trailPhotoDwellMs,
+  trailProfileFallbackOrder,
+  trailStreetRotationIndex,
+  shouldRefetchTrailStreet,
+  TRAIL_STREET_REFETCH_M,
 } from './game.js';
 
 let failed = 0;
@@ -528,11 +533,33 @@ assert(indexHtml.includes('map3d'), 'index.html 含 map3d');
 assert(indexHtml.includes('btnToggle3d'), 'index.html 含 btnToggle3d');
 assert(/maplibre/i.test(indexHtml), 'index.html 含 maplibre');
 assert(appJsSource.includes('pitch: 60'), 'app.js 含 pitch: 60');
-assert(appJsSource.includes('飛行路線版（1/2）'), 'app.js 含新版本標記');
-assert(appJsSource.includes("ASSET_V = '20270102-3'"), 'app.js ASSET_V 20270102-3');
-assert(indexHtml.includes('飛行路線版（1/2）'), 'index.html 含版本標記');
-assert(indexHtml.includes('20270102-3'), 'index.html 靜態資源 v=20270102-3');
+assert(trailPhotoDwellMs === 6000, 'trailPhotoDwellMs 6000');
+assert(trailProfileFallbackOrder().join(',') === 'foot,driving', 'trailProfileFallbackOrder');
+assert(trailStreetRotationIndex(0, 5) === 1, 'trail 輪播 index 0→1');
+assert(trailStreetRotationIndex(4, 5) === 0, 'trail 輪播 wrap');
+assert(
+  shouldRefetchTrailStreet(25.0, 121.5, 25.0, 121.5, 150) === false,
+  'trail refetch 同點',
+);
+assert(
+  shouldRefetchTrailStreet(25.0, 121.5, 25.002, 121.5, 150) === true,
+  'trail refetch 超過門檻',
+);
+assert(TRAIL_STREET_REFETCH_M === 150, 'TRAIL_STREET_REFETCH_M 150');
+
+assert(appJsSource.includes('步道街景版（1/2）'), 'app.js 含新版本標記');
+assert(appJsSource.includes("ASSET_V = '20270102-4'"), 'app.js ASSET_V 20270102-4');
+assert(indexHtml.includes('步道街景版（1/2）'), 'index.html 含版本標記');
+assert(indexHtml.includes('20270102-4'), 'index.html 靜態資源 v=20270102-4');
 assert(indexHtml.includes('value="flight"'), 'index.html flight option');
+assert(indexHtml.includes('value="trail"'), 'index.html trail option');
+assert(indexHtml.includes('id="trailStreetBar"'), 'index trailStreetBar');
+assert(indexHtml.includes('id="trailStreetImgA"') && indexHtml.includes('id="trailStreetImgB"'), 'index 兩張 trail img');
+assert(
+  appJsSource.includes("routeMode = 'trail'") && appJsSource.includes('enableTrailStreetUi'),
+  'app.js routeMode trail 與自動步道 UI',
+);
+assert(appJsSource.includes('routePlaying = true') && appJsSource.includes('enterMapFullscreenMode'), 'app.js 步道規劃後自動開始與全螢幕');
 assert(appJsSource.includes('greatCircleCoords'), 'app.js greatCircleCoords');
 assert(appJsSource.includes('splitRouteAtAntimeridian'), 'app.js splitRouteAtAntimeridian');
 assert(appJsSource.includes("id: 'bg'"), 'app.js MapLibre background layer');
