@@ -627,57 +627,288 @@ export function formatSpeedKmh(kmh) {
   return `速率 ${Math.round(kmh)} km/h`;
 }
 
-const REVERSE_MAIN_KEYS = ['county', 'city', 'state', 'town', 'municipality', 'city_district', 'district'];
-const REVERSE_DISTRICT_KEYS = ['town', 'city_district', 'district', 'suburb'];
+const REVERSE_MAIN_KEYS = ['county', 'city', 'state', 'town', 'municipality'];
+const REVERSE_DISTRICT_KEYS = ['city_district', 'district', 'borough', 'town'];
+const REVERSE_IGNORE_KEYS = new Set(['suburb', 'neighbourhood', 'quarter', 'hamlet']);
+
+/** 噴射客機巡航約 250 m/s（≈900 km/h） */
+export const FLIGHT_SPEED_MPS = 250;
 
 /**
- * 從 Nominatim address 組縣市標籤（繁中語境）
+ * @param {string} v
+ * @returns {boolean}
+ */
+function reverseLabelRejected(v) {
+  if (!v || typeof v !== 'string') return true;
+  const t = v.trim();
+  if (!t) return true;
+  if (t.includes('次分區')) return true;
+  return false;
+}
+
+/**
+ * @param {string|null|undefined} country
+ * @param {string} main
+ */
+function isTaiwanPlace(country, main) {
+  const c = typeof country === 'string' ? country.trim() : '';
+  if (c === '臺灣' || c === '台灣' || c === 'Taiwan') return true;
+  if (!c && main && /[縣市]$/.test(main)) return true;
+  return false;
+}
+
+/**
+ * 從 Nominatim address 組縣市／國家 HUD 標籤
  * @param {Record<string, string>|null|undefined} address
  * @param {string|null|undefined} displayName
  * @returns {string}
  */
 export function pickCountyLabel(address, displayName) {
   const addr = address && typeof address === 'object' ? address : null;
-  if (!addr) {
-    if (displayName) return String(displayName).split(',')[0].trim();
+
+  const pickFromKeys = (keys, skipMain) => {
+    if (!addr) return '';
+    for (const k of keys) {
+      if (REVERSE_IGNORE_KEYS.has(k)) continue;
+      const v = addr[k];
+      if (typeof v !== 'string') continue;
+      const t = v.trim();
+      if (reverseLabelRejected(t)) continue;
+      if (skipMain && t === skipMain) continue;
+      return t;
+    }
     return '';
+  };
+
+  if (!addr) {
+    if (!displayName) return '';
+    const first = String(displayName).split(',')[0].trim();
+    if (reverseLabelRejected(first)) return '';
+    return first;
   }
 
-  let main = '';
-  for (const k of REVERSE_MAIN_KEYS) {
-    const v = addr[k];
-    if (typeof v === 'string' && v.trim()) {
-      main = v.trim();
-      break;
-    }
-  }
+  const main = pickFromKeys(REVERSE_MAIN_KEYS, '');
+  const district = pickFromKeys(REVERSE_DISTRICT_KEYS, main);
+  const countryRaw = typeof addr.country === 'string' ? addr.country.trim() : '';
+  const country = reverseLabelRejected(countryRaw) ? '' : countryRaw;
 
-  let district = '';
-  for (const k of REVERSE_DISTRICT_KEYS) {
-    const v = addr[k];
-    if (typeof v === 'string' && v.trim()) {
-      const d = v.trim();
-      if (d !== main) {
-        district = d;
-        break;
-      }
-    }
-  }
-
-  if (main && district) return `${main}・${district}`;
-  if (main) {
-    const stateOnly = typeof addr.state === 'string' ? addr.state.trim() : '';
-    if (stateOnly && stateOnly !== main) return `${main}, ${stateOnly}`;
+  if (main && isTaiwanPlace(country, main)) {
+    if (district) return `${main}・${district}`;
     return main;
   }
 
-  const city = typeof addr.city === 'string' ? addr.city.trim() : '';
-  const state = typeof addr.state === 'string' ? addr.state.trim() : '';
-  if (city && state && city !== state) return `${city}, ${state}`;
-  if (city) return city;
-  if (state) return state;
-  if (displayName) return String(displayName).split(',')[0].trim();
+  if (country && main && country !== main) return `${country}・${main}`;
+  if (country) return country;
+  if (main) return main;
+
+  if (displayName) {
+    const first = String(displayName).split(',')[0].trim();
+    if (reverseLabelRejected(first)) return '';
+    return first;
+  }
   return '';
+}
+
+/**
+ * @param {number} lng
+ * @returns {number}
+ */
+function normalizeLng(lng) {
+  let x = lng;
+  while (x > 180) x -= 360;
+  while (x < -180) x += 360;
+  return x;
+}
+
+/**
+ * @param {number} lat
+ * @param {number} lng
+ * @returns {[number, number, number]}
+ */
+function latLngToUnit(lat, lng) {
+  const latR = (lat * Math.PI) / 180;
+  const lngR = (lng * Math.PI) / 180;
+  const cl = Math.cos(latR);
+  return [cl * Math.cos(lngR), cl * Math.sin(lngR), Math.sin(latR)];
+}
+
+/**
+ * @param {[number, number, number]} v
+ * @returns {{ lat: number, lng: number }}
+ */
+function unitToLatLng(v) {
+  const [x, y, z] = v;
+  const len = Math.hypot(x, y, z);
+  if (len < 1e-12) return { lat: 0, lng: 0 };
+  const nx = x / len;
+  const ny = y / len;
+  const nz = z / len;
+  const lat = (Math.asin(Math.max(-1, Math.min(1, nz))) * 180) / Math.PI;
+  const lng = normalizeLng((Math.atan2(ny, nx) * 180) / Math.PI);
+  return { lat, lng };
+}
+
+/**
+ * 球面大圓航線座標（端點精確）
+ * @param {{ lat: number, lng: number }} start
+ * @param {{ lat: number, lng: number }} end
+ * @param {number} [segments]
+ * @returns {{ lat: number, lng: number }[]}
+ */
+export function greatCircleCoords(start, end, segments) {
+  const sLat = Number(start.lat);
+  const sLng = normalizeLng(Number(start.lng));
+  const eLat = Number(end.lat);
+  const eLng = normalizeLng(Number(end.lng));
+  if (![sLat, sLng, eLat, eLng].every(Number.isFinite)) {
+    return [
+      { lat: Number.isFinite(sLat) ? sLat : 0, lng: Number.isFinite(sLng) ? sLng : 0 },
+      { lat: Number.isFinite(eLat) ? eLat : 0, lng: Number.isFinite(eLng) ? eLng : 0 },
+    ];
+  }
+  const distM = haversineMeters(sLat, sLng, eLat, eLng);
+  if (distM < 1) {
+    return [
+      { lat: sLat, lng: sLng },
+      { lat: eLat, lng: eLng },
+    ];
+  }
+  let n = segments;
+  if (!Number.isFinite(n) || n < 2) {
+    n = Math.round(distM / 40_000);
+    n = Math.max(64, Math.min(256, n));
+  }
+  n = Math.max(2, Math.floor(n));
+
+  let va = latLngToUnit(sLat, sLng);
+  let vb = latLngToUnit(eLat, eLng);
+  let dot = va[0] * vb[0] + va[1] * vb[1] + va[2] * vb[2];
+  dot = Math.max(-1, Math.min(1, dot));
+  const omega = Math.acos(dot);
+  const sinOmega = Math.sin(omega);
+
+  const coords = [];
+  for (let i = 0; i <= n; i += 1) {
+    const t = i / n;
+    let lat;
+    let lng;
+    if (sinOmega < 1e-10) {
+      lat = sLat + (eLat - sLat) * t;
+      lng = normalizeLng(sLng + (eLng - sLng) * t);
+    } else {
+      const a = Math.sin((1 - t) * omega) / sinOmega;
+      const b = Math.sin(t * omega) / sinOmega;
+      const vx = a * va[0] + b * vb[0];
+      const vy = a * va[1] + b * vb[1];
+      const vz = a * va[2] + b * vb[2];
+      const pt = unitToLatLng([vx, vy, vz]);
+      lat = pt.lat;
+      lng = pt.lng;
+    }
+    if (i === 0) {
+      lat = sLat;
+      lng = sLng;
+    } else if (i === n) {
+      lat = eLat;
+      lng = eLng;
+    }
+    coords.push({ lat, lng });
+  }
+  return coords;
+}
+
+/**
+ * 跨 ±180° 經線時切段，避免 2D/3D 畫線橫掃全圖
+ * @param {{ lat: number, lng: number }[]} coords
+ * @returns {{ lat: number, lng: number }[][]}
+ */
+export function splitRouteAtAntimeridian(coords) {
+  if (!coords?.length) return [];
+  if (coords.length === 1) return [[coords[0]]];
+
+  const segments = [];
+  let cur = [coords[0]];
+  for (let i = 1; i < coords.length; i += 1) {
+    const prev = coords[i - 1];
+    const next = coords[i];
+    const dlng = Math.abs(next.lng - prev.lng);
+    if (dlng > 180) {
+      if (cur.length >= 1) segments.push(cur);
+      cur = [next];
+    } else {
+      cur.push(next);
+    }
+  }
+  if (cur.length) segments.push(cur);
+  return segments.length ? segments : [coords];
+}
+
+/**
+ * @param {{ lat: number, lng: number }} a
+ * @param {{ lat: number, lng: number }} b
+ * @returns {number} 0..360，北 0、東 90
+ */
+export function bearingDegrees(a, b) {
+  const lat1 = (a.lat * Math.PI) / 180;
+  const lat2 = (b.lat * Math.PI) / 180;
+  const dLon = ((b.lng - a.lng) * Math.PI) / 180;
+  const y = Math.sin(dLon) * Math.cos(lat2);
+  const x = Math.cos(lat1) * Math.sin(lat2) - Math.sin(lat1) * Math.cos(lat2) * Math.cos(dLon);
+  let brng = (Math.atan2(y, x) * 180) / Math.PI;
+  brng = (brng + 360) % 360;
+  return brng;
+}
+
+/**
+ * @param {number} progress 0..1 沿路進度
+ * @returns {number} 0..1 巡航高度係數
+ */
+export function flightAltitudeFactor(progress) {
+  const p = Math.max(0, Math.min(1, progress));
+  if (p <= 0 || p >= 1) return 0;
+  return Math.sin(Math.PI * p);
+}
+
+/**
+ * @param {number} progress
+ * @returns {string}
+ */
+export function flightPhaseLabel(progress) {
+  const p = progress;
+  if (p <= 0) return '待起飛';
+  if (p < 0.08) return '起飛中';
+  if (p <= 0.92) return '巡航中';
+  if (p < 1) return '降落中';
+  return '已降落';
+}
+
+/**
+ * @param {number} multiplier
+ * @returns {number} km/h
+ */
+export function flightSpeedKmh(multiplier) {
+  return FLIGHT_SPEED_MPS * normalizeMoveSpeedMultiplier(multiplier) * 3.6;
+}
+
+/**
+ * @param {'flight'|'road'} mode
+ * @param {number} multiplier
+ * @returns {number} m/s
+ */
+export function routeSpeedMps(mode, multiplier) {
+  if (mode === 'flight') return FLIGHT_SPEED_MPS * normalizeMoveSpeedMultiplier(multiplier);
+  return WALK_SPEED_MPS * normalizeMoveSpeedMultiplier(multiplier);
+}
+
+/**
+ * @param {'flight'|'road'} mode
+ * @param {number} multiplier
+ * @returns {number} 單次點按沿路距離（公尺）
+ */
+export function routeTapStepM(mode, multiplier) {
+  const mult = normalizeMoveSpeedMultiplier(multiplier);
+  if (mode === 'flight') return 5000 * mult;
+  return TAP_STEP_M * mult;
 }
 
 /**
@@ -779,9 +1010,12 @@ export function positionAtRouteDistance(coords, cum, distM) {
     if (cum[i] >= d) {
       const segLen = cum[i] - cum[i - 1];
       const t = segLen > 1e-9 ? (d - cum[i - 1]) / segLen : 0;
+      let dlng = coords[i].lng - coords[i - 1].lng;
+      if (dlng > 180) dlng -= 360;
+      if (dlng < -180) dlng += 360;
       return {
         lat: coords[i - 1].lat + (coords[i].lat - coords[i - 1].lat) * t,
-        lng: coords[i - 1].lng + (coords[i].lng - coords[i - 1].lng) * t,
+        lng: normalizeLng(coords[i - 1].lng + dlng * t),
       };
     }
   }

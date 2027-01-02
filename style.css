@@ -141,6 +141,13 @@ h1, h2 {
 .map-street-wrap {
   position: relative;
   width: 100%;
+  background: linear-gradient(
+    180deg,
+    #7dd3fc 0%,
+    #38bdf8 22%,
+    #1e4d6b 55%,
+    #0f172a 100%
+  );
 }
 
 .move-hud {
@@ -181,6 +188,7 @@ h1, h2 {
 
 #map3d {
   display: none;
+  position: relative;
 }
 
 #viewMap.view-3d #map {
@@ -218,6 +226,7 @@ h1, h2 {
 }
 
 #map3d .maplibregl-canvas {
+  display: block;
   outline: none;
 }
 
@@ -452,9 +461,75 @@ h1, h2 {
   min-height: 20px;
 }
 
+.route-hint {
+  font-size: 0.78rem;
+  color: #94a3b8;
+  margin: -4px 0 8px;
+  line-height: 1.35;
+}
+
 .route-plan-btn,
 .route-ctrl-btn {
   min-height: 44px;
+}
+
+@media (max-width: 420px) {
+  .route-panel input[type='search'],
+  .route-profile-select,
+  .route-plan-btn {
+    max-width: 100%;
+    box-sizing: border-box;
+  }
+
+  .route-control-btns {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  .route-control-btns .route-ctrl-btn {
+    flex: 1 1 calc(50% - 6px);
+    min-width: 0;
+    font-size: 0.82rem;
+    padding-left: 6px;
+    padding-right: 6px;
+  }
+}
+
+.plane-marker,
+.plane3d {
+  position: relative;
+  width: 48px;
+  height: 48px;
+  transform: scale(var(--plane-scale, 1));
+  filter: drop-shadow(0 2px 4px rgba(0, 0, 0, 0.45));
+}
+
+.plane-marker .plane-svg,
+.plane3d .plane-svg {
+  width: 100%;
+  height: 100%;
+  transform: rotate(var(--plane-rot, 0deg));
+  transform-origin: center center;
+}
+
+.plane-shadow,
+.plane3d-shadow {
+  position: absolute;
+  left: 50%;
+  bottom: 2px;
+  width: 28px;
+  height: 8px;
+  margin-left: -14px;
+  border-radius: 50%;
+  background: rgba(0, 0, 0, 0.35);
+  transform: translateY(var(--plane-shadow-y, 4px));
+  filter: blur(2px);
+}
+
+body.route-mode-on.route-flight-line .route-progress {
+  border-left: 3px solid #f59e0b;
+  padding-left: 6px;
 }
 
 .route-controls {

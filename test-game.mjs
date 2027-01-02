@@ -48,6 +48,15 @@ import {
   positionAtRouteDistance,
   formatRouteProgress,
   movementRouteDirectionFromKeys,
+  greatCircleCoords,
+  splitRouteAtAntimeridian,
+  bearingDegrees,
+  flightAltitudeFactor,
+  flightPhaseLabel,
+  flightSpeedKmh,
+  routeSpeedMps,
+  routeTapStepM,
+  FLIGHT_SPEED_MPS,
 } from './game.js';
 
 let failed = 0;
@@ -119,12 +128,59 @@ assert(
   pickCountyLabel({ county: '臺北市', city_district: '信義區' }, '') === '臺北市・信義區',
   '台灣 county + district',
 );
-assert(pickCountyLabel({ city: '臺中市' }, '') === '臺中市', 'city 當縣市');
 assert(
-  pickCountyLabel({ city: 'Paris', state: 'Île-de-France' }, 'Paris, France') === 'Paris, Île-de-France',
-  '國外 city/state',
+  pickCountyLabel(
+    { county: '臺北市', city_district: '信義區', suburb: '三張犁次分區', country: '臺灣' },
+    '',
+  ) === '臺北市・信義區',
+  '忽略 suburb 次分區',
 );
+assert(pickCountyLabel({ city_district: '三張犁次分區' }, '') === '', '次分區 district 不回傳');
+assert(pickCountyLabel({ city: '臺中市' }, '') === '臺中市', 'city 當縣市');
+assert(pickCountyLabel({ city: '東京', country: '日本' }, '') === '日本・東京', '國外 國家・城市');
+assert(
+  pickCountyLabel({ city: 'Paris', state: 'Île-de-France', country: '法國' }, 'Paris, France') === '法國・Paris',
+  '國外 法國・Paris',
+);
+assert(pickCountyLabel({ country: '日本' }, '') === '日本', '僅國家');
 assert(pickCountyLabel(null, 'London, Greater London, England') === 'London', '空 address fallback display_name');
+
+const twpStart = { lat: 25.08, lng: 121.23 };
+const twpEnd = { lat: 35.77, lng: 140.39 };
+const gcTwTokyo = greatCircleCoords(twpStart, twpEnd);
+const gcCum = routeCumulativeDistances(gcTwTokyo);
+const gcTotalKm = gcCum[gcCum.length - 1] / 1000;
+assert(gcTotalKm > 1900 && gcTotalKm < 2300, `台北→東京 大圓約 2100km，得到 ${gcTotalKm.toFixed(0)}`);
+assert(gcTwTokyo[0].lat === twpStart.lat && gcTwTokyo[0].lng === twpStart.lng, '大圓起點精確');
+const gcLast = gcTwTokyo[gcTwTokyo.length - 1];
+assert(gcLast.lat === twpEnd.lat && gcLast.lng === twpEnd.lng, '大圓終點精確');
+const midIdx = Math.floor(gcTwTokyo.length / 2);
+const midLat = gcTwTokyo[midIdx].lat;
+assert(midLat > (twpStart.lat + twpEnd.lat) / 2 - 0.01, '大圓中點北偏');
+assert(!gcTwTokyo.some((p) => !Number.isFinite(p.lat) || !Number.isFinite(p.lng)), '大圓無 NaN');
+
+const laEnd = { lat: 33.94, lng: -118.41 };
+const gcTwLa = greatCircleCoords(twpStart, laEnd);
+const laSplits = splitRouteAtAntimeridian(gcTwLa);
+assert(laSplits.length >= 2, '台北→洛杉磯 跨日界線至少兩段');
+for (const seg of laSplits) {
+  if (seg.length < 2) continue;
+  const lngs = seg.map((p) => p.lng);
+  assert(Math.max(...lngs) - Math.min(...lngs) < 180, '每段經度跨度 < 180');
+}
+
+const northB = bearingDegrees({ lat: 25, lng: 121 }, { lat: 26, lng: 121 });
+assert(northB >= 0 && northB < 45, `bearing 北約 0°，得到 ${northB}`);
+const eastB = bearingDegrees({ lat: 25, lng: 121 }, { lat: 25, lng: 122 });
+assert(eastB > 45 && eastB < 135, `bearing 東約 90°，得到 ${eastB}`);
+
+assert(flightAltitudeFactor(0) === 0 && flightAltitudeFactor(1) === 0, 'altitude 端點 0');
+assert(flightAltitudeFactor(0.5) > 0.99, 'altitude 中點 1');
+assert(flightPhaseLabel(0) === '待起飛' && flightPhaseLabel(0.5) === '巡航中', 'flight phase');
+assert(flightPhaseLabel(0.05) === '起飛中' && flightPhaseLabel(0.95) === '降落中', 'phase 起降');
+assert(flightSpeedKmh(1) === 900 && flightSpeedKmh(100) === 90000, 'flight speed km/h');
+assert(routeSpeedMps('flight', 1) === FLIGHT_SPEED_MPS, 'routeSpeedMps flight');
+assert(routeTapStepM('flight', 1) === 5000, 'flight tap step');
 
 const nowGeo = 1_700_000_000_000;
 assert(
@@ -198,6 +254,14 @@ const atMid = positionAtRouteDistance(rCoords, rCum, midDist);
 assert(atMid.lat > 25.0 && atMid.lat < 25.001, '中點內插');
 const pastEnd = positionAtRouteDistance(rCoords, rCum, 99999);
 assert(pastEnd.lat === 25.002, '超界 clamp 終點');
+
+const datelineCoords = [
+  { lat: 0, lng: 179 },
+  { lat: 0, lng: -179 },
+];
+const datelineCum = routeCumulativeDistances(datelineCoords);
+const datelineMid = positionAtRouteDistance(datelineCoords, datelineCum, datelineCum[1] / 2);
+assert(Math.abs(datelineMid.lng) > 179, '跨日界線中點 |lng|>179');
 
 const progStr = formatRouteProgress(1200, 3500);
 assert(progStr.includes('進度') && progStr.includes('%'), 'formatRouteProgress 百分比');
@@ -464,10 +528,16 @@ assert(indexHtml.includes('map3d'), 'index.html 含 map3d');
 assert(indexHtml.includes('btnToggle3d'), 'index.html 含 btnToggle3d');
 assert(/maplibre/i.test(indexHtml), 'index.html 含 maplibre');
 assert(appJsSource.includes('pitch: 60'), 'app.js 含 pitch: 60');
-assert(appJsSource.includes('路線模式版（1/2）'), 'app.js 含新版本標記');
-assert(appJsSource.includes("ASSET_V = '20270102-2'"), 'app.js ASSET_V 20270102-2');
-assert(indexHtml.includes('路線模式版（1/2）'), 'index.html 含版本標記');
-assert(indexHtml.includes('20270102-2'), 'index.html 靜態資源 v=20270102-2');
+assert(appJsSource.includes('飛行路線版（1/2）'), 'app.js 含新版本標記');
+assert(appJsSource.includes("ASSET_V = '20270102-3'"), 'app.js ASSET_V 20270102-3');
+assert(indexHtml.includes('飛行路線版（1/2）'), 'index.html 含版本標記');
+assert(indexHtml.includes('20270102-3'), 'index.html 靜態資源 v=20270102-3');
+assert(indexHtml.includes('value="flight"'), 'index.html flight option');
+assert(appJsSource.includes('greatCircleCoords'), 'app.js greatCircleCoords');
+assert(appJsSource.includes('splitRouteAtAntimeridian'), 'app.js splitRouteAtAntimeridian');
+assert(appJsSource.includes("id: 'bg'"), 'app.js MapLibre background layer');
+assert(appJsSource.includes('ResizeObserver'), 'app.js ResizeObserver');
+assert(appJsSource.includes("zoom', '14'"), 'app.js reverse zoom 14');
 assert(indexHtml.includes('id="btnRouteOpen"') && indexHtml.includes('id="routePanel"'), 'index 路線入口');
 assert(
   indexHtml.includes('id="routeStart"') &&
@@ -525,9 +595,13 @@ assert(appJsSource.includes('requestMapFullscreen(viewMap)'), 'app.js 對 viewMa
 assert(appJsSource.includes('3D全螢幕'), 'app.js 3D 全螢幕按鈕標籤');
 assert(appJsSource.includes('monster-move-speed-multiplier'), 'app.js 含移動速度 localStorage key');
 assert(
+  appJsSource.includes('routeTapStepM') && appJsSource.includes('routeSpeedMps'),
+  'app.js 路線點按與速度依 mode',
+);
+assert(
   appJsSource.includes('TAP_STEP_M * moveSpeedMultiplier') &&
     appJsSource.includes('WALK_SPEED_MPS * moveSpeedMultiplier'),
-  'app.js 點按與按住距離乘倍率',
+  'app.js 自由移動點按與按住距離乘倍率',
 );
 assert(indexHtml.includes('移動速度'), 'index.html 含移動速度');
 assert(indexHtml.includes('data-speed="1"'), 'index.html data-speed 1');

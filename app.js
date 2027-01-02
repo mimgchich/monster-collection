@@ -38,13 +38,21 @@ import {
   positionAtRouteDistance,
   formatRouteProgress,
   movementRouteDirectionFromKeys,
-} from './game.js?v=20270102-2';
+  greatCircleCoords,
+  splitRouteAtAntimeridian,
+  bearingDegrees,
+  flightAltitudeFactor,
+  flightPhaseLabel,
+  flightSpeedKmh,
+  routeSpeedMps,
+  routeTapStepM,
+} from './game.js?v=20270102-3';
 
 const STORAGE_KEY = 'monster-satellite-v1';
 const MAPILLARY_TOKEN_KEY = 'monster-mapillary-token';
 const MOVE_SPEED_KEY = 'monster-move-speed-multiplier';
-const ASSET_V = '20270102-2';
-const VERSION_LABEL = '路線模式版（1/2）';
+const ASSET_V = '20270102-3';
+const VERSION_LABEL = '飛行路線版（1/2）';
 const OSRM_ROUTE_BASE = 'https://router.project-osrm.org';
 const NOMINATIM_REVERSE = 'https://nominatim.openstreetmap.org/reverse';
 const GPS_SPEED_ESTIMATE_MAX_KMH = 300;
@@ -127,7 +135,12 @@ let routeTotalM = 0;
 let routeDoneM = 0;
 let routePlaying = false;
 let routeHoldDir = 0;
-/** @type {L.Polyline|null} */
+/** @type {'road'|'flight'} */
+let routeMode = 'road';
+let markerUsesPlane = false;
+let markerPlaneRotBucket = -1;
+let markerPlaneAltBucket = -1;
+/** @type {L.LayerGroup|null} */
 let routePolyline2d = null;
 /** @type {L.LayerGroup|null} */
 let routeMarkers2d = null;
@@ -340,6 +353,19 @@ function isManualHighSpeedMoving() {
   return !gpsMode && moveSpeedMultiplier >= 100 && keysDown.size > 0;
 }
 
+function isFlightRouteAutoAdvancing() {
+  return routeActive && routeMode === 'flight' && routePlaying && !gpsMode;
+}
+
+function isPeriodicReverseGeocodeMode() {
+  return isManualHighSpeedMoving() || isFlightRouteAutoAdvancing();
+}
+
+function hudLabelSafe(label) {
+  if (!label || String(label).includes('次分區')) return '';
+  return label;
+}
+
 function pumpReverseGeocodeQueue() {
   if (reverseGeocodeInFlight || !reverseGeocodePending) return;
   const now = Date.now();
@@ -355,7 +381,7 @@ function pumpReverseGeocodeQueue() {
   url.searchParams.set('format', 'jsonv2');
   url.searchParams.set('lat', String(lat));
   url.searchParams.set('lon', String(lng));
-  url.searchParams.set('zoom', '10');
+  url.searchParams.set('zoom', '14');
   url.searchParams.set('addressdetails', '1');
   url.searchParams.set('accept-language', 'zh-TW');
 
@@ -375,6 +401,8 @@ function pumpReverseGeocodeQueue() {
         lastReverseSuccessLabel = label;
         reversePlaceEverSucceeded = true;
         updateHudPlace(label);
+      } else if (routeActive && routeMode === 'flight') {
+        updateHudPlace('上空／海上');
       } else if (!reversePlaceEverSucceeded) {
         updateHudPlace('縣市未知');
       }
@@ -384,8 +412,11 @@ function pumpReverseGeocodeQueue() {
     })
     .catch(() => {
       if (!reverseGeocodeApplyAllowed(seq, reverseGeocodeSeq)) return;
-      if (reversePlaceEverSucceeded && lastReverseSuccessLabel) {
-        updateHudPlace(lastReverseSuccessLabel);
+      const kept = hudLabelSafe(lastReverseSuccessLabel);
+      if (reversePlaceEverSucceeded && kept) {
+        updateHudPlace(kept);
+      } else if (routeActive && routeMode === 'flight') {
+        updateHudPlace('上空／海上');
       } else {
         updateHudPlace('縣市未知');
       }
@@ -432,13 +463,13 @@ function scheduleReverseGeocodeStop() {
 }
 
 function onManualHighSpeedGeocodeState() {
-  const high = isManualHighSpeedMoving();
+  const high = isPeriodicReverseGeocodeMode();
   if (high && !reverseHighSpeedActive) {
     reverseHighSpeedActive = true;
     clearReverseStopTimer();
     clearReversePeriodicTimer();
     reversePeriodicTimer = setInterval(() => {
-      if (!isManualHighSpeedMoving()) {
+      if (!isPeriodicReverseGeocodeMode()) {
         clearReversePeriodicTimer();
         reverseHighSpeedActive = false;
         scheduleReverseGeocodeStop();
@@ -454,7 +485,7 @@ function onManualHighSpeedGeocodeState() {
 }
 
 function onPlayerPositionChangedForGeocode() {
-  if (isManualHighSpeedMoving()) {
+  if (isPeriodicReverseGeocodeMode()) {
     onManualHighSpeedGeocodeState();
     return;
   }
@@ -850,15 +881,38 @@ function exitBrowserFullscreen() {
   return Promise.resolve();
 }
 
+function burstMapResize() {
+  const tick = () => {
+    map?.invalidateSize();
+    map3d?.resize();
+  };
+  requestAnimationFrame(tick);
+  setTimeout(tick, 120);
+  setTimeout(tick, 350);
+  setTimeout(() => {
+    tick();
+    if (view3d) {
+      map3d?.triggerRepaint();
+      followMap3d(false);
+    }
+  }, 700);
+}
+
 function scheduleMapResizeAfterFs() {
-  setTimeout(() => {
+  burstMapResize();
+}
+
+function bindMapResizeObservers() {
+  if (typeof ResizeObserver === 'undefined') return;
+  const ro = new ResizeObserver(() => {
+    if (!view3d) return;
     map?.invalidateSize();
     map3d?.resize();
-  }, 120);
-  setTimeout(() => {
-    map?.invalidateSize();
-    map3d?.resize();
-  }, 320);
+  });
+  const map3dEl = $('map3d');
+  const wrap = document.querySelector('.map-street-wrap');
+  if (map3dEl) ro.observe(map3dEl);
+  if (wrap) ro.observe(wrap);
 }
 
 function syncFullscreenButtonLabel() {
@@ -1019,10 +1073,17 @@ function updateCatchRing3d() {
   src.setData(catchRingFeature(displayLat, displayLng, CATCH_RADIUS_M));
 }
 
+function followMap3dPitch() {
+  const z = map3d?.getZoom?.() ?? 17;
+  let pitch = z >= 15 ? 60 : z >= 12 ? 45 : 30;
+  if (routeActive && routeMode === 'flight') pitch = Math.min(pitch, 35);
+  return pitch;
+}
+
 function followMap3d(animate = false) {
   if (!view3d || !map3d) return;
   const center = [displayLng, displayLat];
-  const pitch = 60;
+  const pitch = followMap3dPitch();
   const bearing = map3d.getBearing();
   if (animate) map3d.easeTo({ center, pitch, bearing, duration: 350 });
   else map3d.jumpTo({ center, pitch, bearing });
@@ -1064,11 +1125,81 @@ function renderMonsterMarkers3d() {
   });
 }
 
+function shouldUsePlaneMarker() {
+  if (!routeActive || routeMode !== 'flight') return false;
+  return routeDoneM < routeTotalM - 0.5;
+}
+
+function planeMarkerInnerSvg() {
+  return `<svg viewBox="0 0 40 40" class="plane-svg" aria-hidden="true"><path fill="#f1f5f9" stroke="#0f172a" stroke-width="1.1" d="M20 3 L23 15 L34 19 L23 21 L25 34 L20 29 L15 34 L17 21 L6 19 L17 15 Z"/></svg>`;
+}
+
+function routeBearingAtDistance(distM) {
+  const eps = Math.min(8000, Math.max(80, routeTotalM * 0.002));
+  let dir = routeHoldDir;
+  if (!dir) dir = movementRouteDirectionFromKeys(keysDown);
+  if (!dir) dir = 1;
+  const a = positionAtRouteDistance(routeCoords, routeCumDist, distM);
+  const ahead = positionAtRouteDistance(
+    routeCoords,
+    routeCumDist,
+    Math.max(0, Math.min(routeTotalM, distM + eps * (dir > 0 ? 1 : -1))),
+  );
+  return bearingDegrees(a, ahead);
+}
+
+function syncPlaneElementStyle(el, rotDeg, altFactor) {
+  const scale = 1 + 0.6 * altFactor;
+  const shadowY = 4 + altFactor * 10;
+  el.style.setProperty('--plane-rot', `${rotDeg}deg`);
+  el.style.setProperty('--plane-scale', String(scale));
+  el.style.setProperty('--plane-shadow-y', `${shadowY}px`);
+}
+
+function ensurePlayerMarker3dMode() {
+  if (!map3dReady || !map3d) return;
+  const wantPlane = shouldUsePlaneMarker();
+  if (playerMarker3d && wantPlane === markerUsesPlane) return;
+  playerMarker3d?.remove();
+  playerMarker3d = null;
+  markerUsesPlane = wantPlane;
+  markerPlaneRotBucket = -1;
+  markerPlaneAltBucket = -1;
+  if (wantPlane) {
+    const el = document.createElement('div');
+    el.className = 'plane3d';
+    el.innerHTML = `<div class="plane3d-shadow"></div>${planeMarkerInnerSvg()}`;
+    playerMarker3d = new maplibregl.Marker({ element: el, anchor: 'center' })
+      .setLngLat([displayLng, displayLat])
+      .addTo(map3d);
+  } else {
+    const charEl = buildChar3dElement();
+    syncChar3dClasses(charEl);
+    char3dWalking = isWalking;
+    char3dFacingLeft = facingLeft;
+    playerMarker3d = new maplibregl.Marker({ element: charEl, anchor: 'bottom' })
+      .setLngLat([displayLng, displayLat])
+      .addTo(map3d);
+  }
+}
+
 function updatePlayerMarker3d() {
+  ensurePlayerMarker3dMode();
   if (playerMarker3d) {
     playerMarker3d.setLngLat([displayLng, displayLat]);
     const el = playerMarker3d.getElement();
-    if (isWalking !== char3dWalking || facingLeft !== char3dFacingLeft) {
+    if (markerUsesPlane) {
+      const progress = routeTotalM > 0 ? routeDoneM / routeTotalM : 0;
+      const alt = flightAltitudeFactor(progress);
+      const rot = routeBearingAtDistance(routeDoneM);
+      const rotBucket = Math.round(rot);
+      const altBucket = Math.round(alt * 10);
+      if (rotBucket !== markerPlaneRotBucket || altBucket !== markerPlaneAltBucket) {
+        markerPlaneRotBucket = rotBucket;
+        markerPlaneAltBucket = altBucket;
+        syncPlaneElementStyle(el, rot, alt);
+      }
+    } else if (isWalking !== char3dWalking || facingLeft !== char3dFacingLeft) {
       char3dWalking = isWalking;
       char3dFacingLeft = facingLeft;
       syncChar3dClasses(el);
@@ -1097,6 +1228,7 @@ function initMap3d() {
         },
       },
       layers: [
+        { id: 'bg', type: 'background', paint: { 'background-color': '#1e4d6b' } },
         { id: 'sat', type: 'raster', source: 'sat' },
         { id: 'labels', type: 'raster', source: 'labels' },
       ],
@@ -1144,16 +1276,31 @@ function initMap3d() {
   });
 }
 
+function routeLineColor() {
+  return routeMode === 'flight' ? '#f59e0b' : '#38bdf8';
+}
+
 function routeLineGeoJson() {
   if (!routeCoords.length) {
     return { type: 'FeatureCollection', features: [] };
+  }
+  const segments = splitRouteAtAntimeridian(routeCoords);
+  if (segments.length === 1) {
+    return {
+      type: 'Feature',
+      properties: {},
+      geometry: {
+        type: 'LineString',
+        coordinates: segments[0].map((c) => [c.lng, c.lat]),
+      },
+    };
   }
   return {
     type: 'Feature',
     properties: {},
     geometry: {
-      type: 'LineString',
-      coordinates: routeCoords.map((c) => [c.lng, c.lat]),
+      type: 'MultiLineString',
+      coordinates: segments.map((seg) => seg.map((c) => [c.lng, c.lat])),
     },
   };
 }
@@ -1169,13 +1316,16 @@ function ensureRouteLayer3d() {
       source: 'route-line',
       layout: { 'line-join': 'round', 'line-cap': 'round' },
       paint: {
-        'line-color': '#38bdf8',
+        'line-color': routeLineColor(),
         'line-width': 6,
         'line-opacity': 0.95,
       },
     });
   } else {
     map3d.getSource('route-line').setData(data);
+    if (map3d.getLayer('route-line-layer')) {
+      map3d.setPaintProperty('route-line-layer', 'line-color', routeLineColor());
+    }
   }
 }
 
@@ -1196,15 +1346,24 @@ function clearRouteMapLayers() {
 function drawRouteOnMaps() {
   clearRouteMapLayers();
   if (!routeCoords.length) return;
-  const latlngs = routeCoords.map((c) => [c.lat, c.lng]);
-  routePolyline2d = L.polyline(latlngs, {
-    color: '#38bdf8',
-    weight: 6,
-    opacity: 0.95,
-    lineJoin: 'round',
-    lineCap: 'round',
-  }).addTo(map);
+  const color = routeLineColor();
+  const segments = splitRouteAtAntimeridian(routeCoords);
+  routePolyline2d = L.layerGroup().addTo(map);
+  for (const seg of segments) {
+    const latlngs = seg.map((c) => [c.lat, c.lng]);
+    routePolyline2d.addLayer(
+      L.polyline(latlngs, {
+        color,
+        weight: 6,
+        opacity: 0.95,
+        lineJoin: 'round',
+        lineCap: 'round',
+      }),
+    );
+  }
   routeMarkers2d = L.layerGroup().addTo(map);
+  const startLabel = routeMode === 'flight' ? '✈' : '起';
+  const endLabel = routeMode === 'flight' ? '🛬' : '終';
   const mk = (label, cls, pt) =>
     L.marker([pt.lat, pt.lng], {
       icon: L.divIcon({
@@ -1214,16 +1373,24 @@ function drawRouteOnMaps() {
         iconAnchor: [14, 14],
       }),
     });
-  routeMarkers2d.addLayer(mk('起', 'route-marker-start', routeCoords[0]));
-  routeMarkers2d.addLayer(mk('終', 'route-marker-end', routeCoords[routeCoords.length - 1]));
+  routeMarkers2d.addLayer(mk(startLabel, 'route-marker-start', routeCoords[0]));
+  routeMarkers2d.addLayer(mk(endLabel, 'route-marker-end', routeCoords[routeCoords.length - 1]));
   ensureRouteLayer3d();
-  if (map) {
-    const bounds = L.latLngBounds(latlngs);
+  const lngs = routeCoords.map((c) => c.lng);
+  const lats = routeCoords.map((c) => c.lat);
+  const lngSpan = Math.max(...lngs) - Math.min(...lngs);
+  const midLat = (Math.min(...lats) + Math.max(...lats)) / 2;
+  const midLng = (Math.min(...lngs) + Math.max(...lngs)) / 2;
+  if (lngSpan > 180) {
+    if (map) map.setView([midLat, midLng], 2);
+    if (map3dReady && map3d) {
+      map3d.jumpTo({ center: [midLng, midLat], zoom: 2, pitch: 30 });
+    }
+  } else if (map) {
+    const bounds = L.latLngBounds(routeCoords.map((c) => [c.lat, c.lng]));
     map.fitBounds(bounds, { padding: [48, 48] });
   }
-  if (map3dReady && map3d) {
-    const lngs = routeCoords.map((c) => c.lng);
-    const lats = routeCoords.map((c) => c.lat);
+  if (lngSpan <= 180 && map3dReady && map3d) {
     map3d.fitBounds(
       [
         [Math.min(...lngs), Math.min(...lats)],
@@ -1236,6 +1403,7 @@ function drawRouteOnMaps() {
 
 function syncRouteModeUi() {
   document.body.classList.toggle('route-mode-on', routeActive);
+  document.body.classList.toggle('route-flight-line', routeActive && routeMode === 'flight');
   const ctrl = $('routeControls');
   if (ctrl) ctrl.classList.toggle('hidden', !routeActive);
   updateRouteProgressUi();
@@ -1249,7 +1417,12 @@ function updateRouteProgressUi() {
     el.textContent = '';
     return;
   }
-  el.textContent = formatRouteProgress(routeDoneM, routeTotalM);
+  let text = formatRouteProgress(routeDoneM, routeTotalM);
+  if (routeMode === 'flight') {
+    const progress = routeTotalM > 0 ? routeDoneM / routeTotalM : 0;
+    text += `・✈ ${flightPhaseLabel(progress)}`;
+  }
+  el.textContent = text;
 }
 
 function updateRoutePlayPauseUi() {
@@ -1299,12 +1472,28 @@ function advanceRouteDistance(deltaM) {
     isWalking = false;
     updateHudSpeed(0);
     updateRoutePlayPauseUi();
-    setStatus('routeStatus', '已抵達終點 🎉');
+    setStatus(
+      'routeStatus',
+      routeMode === 'flight' ? '已降落抵達終點 🎉' : '已抵達終點 🎉',
+    );
+    requestReverseGeocode(playerLat, playerLng, { force: true });
+    if (reverseHighSpeedActive) {
+      reverseHighSpeedActive = false;
+      clearReversePeriodicTimer();
+    }
+    markerUsesPlane = false;
+    ensurePlayerMarker3dMode();
+    updatePlayerMarker();
   } else if (deltaM !== 0) {
     isWalking = true;
-    updateHudSpeed(manualSpeedKmh(moveSpeedMultiplier));
+    updateHudSpeed(routeHudSpeedKmh());
     clearTapSpeedTimer();
     showTapStepSpeedBrief();
+    if (routeMode === 'flight' && prev < routeTotalM * 0.08 && routeDoneM > 0) {
+      const progress = routeTotalM > 0 ? routeDoneM / routeTotalM : 0;
+      setStatus('routeStatus', `✈ ${flightPhaseLabel(progress)} — 沿航線飛行中`);
+    }
+    onManualHighSpeedGeocodeState();
   }
 }
 
@@ -1312,14 +1501,24 @@ function exitRouteMode() {
   routeActive = false;
   routePlaying = false;
   routeHoldDir = 0;
+  routeMode = 'road';
   routeCoords = [];
   routeCumDist = [0];
   routeTotalM = 0;
   routeDoneM = 0;
+  markerUsesPlane = false;
+  markerPlaneRotBucket = -1;
+  markerPlaneAltBucket = -1;
   clearRouteMapLayers();
   syncRouteModeUi();
   clearMovementInput();
+  ensurePlayerMarker3dMode();
+  updatePlayerMarker();
   if (!gpsMode) updateHudSpeed(0);
+  if (reverseHighSpeedActive) {
+    reverseHighSpeedActive = false;
+    clearReversePeriodicTimer();
+  }
 }
 
 function syncRouteStartField() {
@@ -1357,6 +1556,33 @@ function osrmErrorMessage(json, httpOk) {
   return '路線規劃失敗：未取得有效路線，請換起訖點或交通方式。';
 }
 
+function syncRouteProfileUi() {
+  const sel = $('routeProfile');
+  const start = $('routeStart');
+  const end = $('routeEnd');
+  if (!sel) return;
+  const profile = sel.value;
+  if (profile === 'flight') {
+    if (end) {
+      end.placeholder = '終點：機場或城市（如 東京、Paris、桃園機場）';
+    }
+    if (start && !($('routeStartCurrent')?.checked)) {
+      start.placeholder = '起點：機場／城市，留空用目前位置';
+    }
+    if (!routeActive) {
+      setStatus('routeStatus', '✈ 飛機模式：輸入機場或城市，規劃大圓航線（跨國）。');
+    }
+  } else {
+    if (end) end.placeholder = '終點：地址/地標';
+    if (start && !($('routeStartCurrent')?.checked)) {
+      start.placeholder = '起點：地址/地標，或留空用目前位置';
+    }
+    if (!routeActive && $('routeStatus')?.textContent?.includes('飛機模式')) {
+      setStatus('routeStatus', '');
+    }
+  }
+}
+
 async function onRoutePlan() {
   if (routePlanning) return;
   const endQ = $('routeEnd')?.value.trim();
@@ -1364,7 +1590,8 @@ async function onRoutePlan() {
     setStatus('routeStatus', '請輸入終點地址或地標。');
     return;
   }
-  const profile = $('routeProfile')?.value === 'driving' ? 'driving' : 'foot';
+  const profileRaw = $('routeProfile')?.value ?? 'foot';
+  const profile = profileRaw === 'driving' ? 'driving' : profileRaw === 'flight' ? 'flight' : 'foot';
   const planBtn = $('routePlan');
   routePlanning = true;
   if (planBtn) planBtn.disabled = true;
@@ -1384,6 +1611,35 @@ async function onRoutePlan() {
       }
     }
     const endPt = await geocodeRoutePoint(endQ, '終點：');
+
+    if (profile === 'flight') {
+      const coords = greatCircleCoords(startPt, endPt);
+      const cum = routeCumulativeDistances(coords);
+      const totalM = cum[cum.length - 1] || 0;
+      const nearNote = totalM < 10_000 ? '（距離較近，也可改步行/開車）' : '';
+      routeCoords = coords;
+      routeCumDist = cum;
+      routeTotalM = totalM;
+      routeDoneM = 0;
+      routePlaying = false;
+      routeHoldDir = 0;
+      routeMode = 'flight';
+      routeActive = true;
+      markerUsesPlane = false;
+      drawRouteOnMaps();
+      setPlayerAtRouteDistance(0);
+      checkMaybeRespawnByDistance();
+      renderNearbyList();
+      syncRouteModeUi();
+      const distKm =
+        routeTotalM >= 1000 ? `${(routeTotalM / 1000).toFixed(1)} 公里` : `${Math.round(routeTotalM)} 公尺`;
+      setStatus(
+        'routeStatus',
+        `飛行路線就緒（約 ${distKm}）${nearNote}。按 ▶ 起飛，自動/手動都沿航線飛；1倍約 900 km/h，100倍約 90,000 km/h。`,
+      );
+      updateHudSpeed(0);
+      return;
+    }
 
     const url = osrmRouteUrl(profile, startPt, endPt);
     if (!url.startsWith(OSRM_ROUTE_BASE)) {
@@ -1410,13 +1666,16 @@ async function onRoutePlan() {
     routeDoneM = 0;
     routePlaying = false;
     routeHoldDir = 0;
+    routeMode = 'road';
     routeActive = true;
+    markerUsesPlane = false;
     drawRouteOnMaps();
     setPlayerAtRouteDistance(0);
     checkMaybeRespawnByDistance();
     renderNearbyList();
     syncRouteModeUi();
-    const distKm = routeTotalM >= 1000 ? `${(routeTotalM / 1000).toFixed(1)} 公里` : `${Math.round(routeTotalM)} 公尺`;
+    const distKm =
+      routeTotalM >= 1000 ? `${(routeTotalM / 1000).toFixed(1)} 公里` : `${Math.round(routeTotalM)} 公尺`;
     const modeLabel = profile === 'driving' ? '開車' : '步行';
     setStatus(
       'routeStatus',
@@ -1454,7 +1713,7 @@ function bindRouteHoldButton(id, dir) {
     }
     routeHoldDir = dir;
     btn.classList.add('pressed');
-    advanceRouteDistance(TAP_STEP_M * moveSpeedMultiplier * dir);
+    advanceRouteDistance(routeTapStepM(routeMode, moveSpeedMultiplier) * dir);
   };
   btn.addEventListener('pointerdown', down);
   btn.addEventListener('pointerup', stop);
@@ -1474,10 +1733,7 @@ function toggle3dView() {
     mapEl?.setAttribute('aria-hidden', 'true');
     map3dEl?.setAttribute('aria-hidden', 'false');
     if (btn) btn.textContent = '2D 地圖';
-    requestAnimationFrame(() => {
-      map3d?.resize();
-      followMap3d(false);
-    });
+    burstMapResize();
   } else {
     view?.classList.remove('view-3d');
     mapEl?.setAttribute('aria-hidden', 'false');
@@ -1489,10 +1745,52 @@ function toggle3dView() {
   syncFullscreenButtonLabel();
 }
 
+function routeHudSpeedKmh() {
+  if (routeMode === 'flight') return flightSpeedKmh(moveSpeedMultiplier);
+  return manualSpeedKmh(moveSpeedMultiplier);
+}
+
+function plane2dIconHtml(rotDeg, altFactor) {
+  const scale = 1 + 0.6 * altFactor;
+  const shadowY = 4 + altFactor * 10;
+  return `<div class="plane-marker" style="--plane-rot:${rotDeg}deg;--plane-scale:${scale};--plane-shadow-y:${shadowY}px"><div class="plane-shadow"></div>${planeMarkerInnerSvg()}</div>`;
+}
+
 function updatePlayerMarker() {
   if (!playerMarker) return;
   playerMarker.setLatLng([displayLat, displayLng]);
-  if (isWalking !== markerIconWalking || facingLeft !== markerIconFacingLeft) {
+  const wantPlane = shouldUsePlaneMarker();
+  if (wantPlane) {
+    const progress = routeTotalM > 0 ? routeDoneM / routeTotalM : 0;
+    const alt = flightAltitudeFactor(progress);
+    const rot = routeBearingAtDistance(routeDoneM);
+    const rotBucket = Math.round(rot);
+    const altBucket = Math.round(alt * 10);
+    const needIcon =
+      !markerUsesPlane ||
+      rotBucket !== markerPlaneRotBucket ||
+      altBucket !== markerPlaneAltBucket;
+    if (needIcon) {
+      markerUsesPlane = true;
+      markerPlaneRotBucket = rotBucket;
+      markerPlaneAltBucket = altBucket;
+      playerMarker.setIcon(
+        L.divIcon({
+          className: 'plane-marker-wrap',
+          html: plane2dIconHtml(rot, alt),
+          iconSize: [48, 48],
+          iconAnchor: [24, 24],
+        }),
+      );
+    }
+  } else if (
+    wantPlane !== markerUsesPlane ||
+    isWalking !== markerIconWalking ||
+    facingLeft !== markerIconFacingLeft
+  ) {
+    markerUsesPlane = false;
+    markerPlaneRotBucket = -1;
+    markerPlaneAltBucket = -1;
     markerIconWalking = isWalking;
     markerIconFacingLeft = facingLeft;
     playerMarker.setIcon(
@@ -1513,7 +1811,7 @@ function applyTapStep() {
   if (routeActive) {
     const dir = movementRouteDirectionFromKeys(keysDown);
     if (!dir) return;
-    advanceRouteDistance(TAP_STEP_M * moveSpeedMultiplier * dir);
+    advanceRouteDistance(routeTapStepM(routeMode, moveSpeedMultiplier) * dir);
     return;
   }
   const vec = movementVectorFromKeys(keysDown);
@@ -1907,9 +2205,10 @@ function gameLoop(ts) {
       const moving = routePlaying || dir !== 0;
       if (moving) {
         isWalking = true;
-        updateHudSpeed(manualSpeedKmh(moveSpeedMultiplier));
+        updateHudSpeed(routeHudSpeedKmh());
         clearTapSpeedTimer();
-        const speed = WALK_SPEED_MPS * moveSpeedMultiplier;
+        onManualHighSpeedGeocodeState();
+        const speed = routeSpeedMps(routeMode, moveSpeedMultiplier);
         let deltaM = 0;
         if (routePlaying) deltaM += speed * dt;
         if (dir !== 0) deltaM += dir * speed * dt;
@@ -2285,6 +2584,8 @@ function bindUi() {
     $('routePanel')?.classList.toggle('hidden');
   });
   $('routeStartCurrent')?.addEventListener('change', syncRouteStartField);
+  $('routeProfile')?.addEventListener('change', syncRouteProfileUi);
+  syncRouteProfileUi();
   $('routePlan')?.addEventListener('click', onRoutePlan);
   $('routeEnd')?.addEventListener('keydown', (e) => {
     if (e.key === 'Enter') onRoutePlan();
@@ -2293,9 +2594,16 @@ function bindUi() {
     if (!routeActive) return;
     routePlaying = !routePlaying;
     updateRoutePlayPauseUi();
-    if (!routePlaying) {
+    if (routePlaying) {
+      onManualHighSpeedGeocodeState();
+    } else {
       isWalking = false;
       if (!gpsMode && !routeHoldDir && !movementRouteDirectionFromKeys(keysDown)) updateHudSpeed(0);
+      if (reverseHighSpeedActive && !isPeriodicReverseGeocodeMode()) {
+        reverseHighSpeedActive = false;
+        clearReversePeriodicTimer();
+        scheduleReverseGeocodeStop();
+      }
     }
   });
   $('routeExit')?.addEventListener('click', () => {
@@ -2342,7 +2650,8 @@ function bindUi() {
     if (e.key === 'Escape' && mapFullscreenActive) exitMapFullscreenMode();
   });
   window.addEventListener('resize', () => {
-    if (mapFullscreenActive) map3d?.resize();
+    map?.invalidateSize();
+    if (view3d) map3d?.resize();
   });
   window.addEventListener('orientationchange', () => {
     if (mapFullscreenActive) scheduleMapResizeAfterFs();
@@ -2355,6 +2664,7 @@ function init() {
   moveSpeedMultiplier = loadMoveSpeedMultiplier();
   syncSpeedButtons();
   initMap();
+  bindMapResizeObservers();
   bindKeys();
   bindUi();
   respawnNearby(true);
